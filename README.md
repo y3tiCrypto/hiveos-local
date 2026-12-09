@@ -12,13 +12,14 @@ When Hiveon's remote API or central cloud servers experience outages, communicat
 
 This application is hardened for live environments with the following layers:
 
-1. 🔒 **PIN-Protected Authentication**: To prevent unauthorized users on your local network (LAN) from accessing the dashboard and tampering with clock limits or GPU voltages, the API and web UI are secured with a 6-digit access PIN. This PIN is auto-generated during installation and saved securely in `/hive-config/dashboard.key` (only readable by root).
-2. 🛡️ **Strict Input Sanitization**: All overclock parameters sent to the server are validated against a strict alphanumeric/character whitelist. Any attempt to inject bash meta-characters (like `;`, `&`, `|`, `$`, or backticks) will trigger a security exception, blocking command injection attacks.
-3. 🧵 **Thread-Safe File Syncing**: File writes are synchronized using Python's `threading.Lock()` to prevent file corruption during concurrent operations.
-4. ⚙️ **Production WSGI Backend**: Runs on a multithreaded **Waitress WSGI** production server (handling up to 4 concurrent worker threads) instead of the single-threaded Flask development server.
-5. 🔄 **Fail-safe Rollback**: A backup copy of the overclock configurations (`nvidia-oc.conf.bak` and `amd-oc.conf.bak`) is created before any parameter updates are saved. Rigs can be instantly rolled back to their last-known stable configuration using the "Revert Settings" button.
-6. 📝 **Structured Server Logging**: Critical operations, updates, and authorization failures are written with timestamped severity tags directly to `/var/log/hiveos-local.log` (or local file in Demo Mode).
-7. 🌐 **Fleet Manager Integration**: A centralized, Dockerized manager is included under the `fleet-manager/` subdirectory to aggregate statistics, monitor temperatures, check speeds, and proxy commands across all your local mining rig nodes.
+1. 🔒 **Hardened PIN-Protected Authentication**: To prevent unauthorized users on your local network (LAN) from accessing the dashboard and tampering with clock limits or GPU voltages, the API and web UI are secured with a cryptographically generated (`secrets`) 6-digit access PIN saved securely in `/hive-config/dashboard.key` (`0600`, never logged in plaintext), backed by `HttpOnly`/`SameSite=Lax` session cookies, constant-time token comparisons, and Anti-CSRF validation.
+2. 🛡️ **Zero-Shell Execution & Strict Input Sanitization**: All system commands execute via argument lists (`shell=False`) and all overclock parameters are strictly integer-validated and bounds-checked to block command injection attacks.
+3. 📡 **100% Offline-Ready Web UI**: Bootstrap 5 and Bootstrap Icons are bundled locally under `static/vendor/` with zero external CDN dependencies — so the local dashboard renders reliably even during a total WAN internet outage.
+4. 🧵 **Thread-Safe File Syncing**: File writes are synchronized using Python's `threading.Lock()` to prevent file corruption during concurrent operations.
+5. ⚙️ **Production WSGI Backend**: Runs on a multithreaded **Waitress WSGI** production server (handling up to 4 concurrent worker threads) instead of the single-threaded Flask development server.
+6. 🔄 **Fail-safe Rollback**: Backup copies of `nvidia-oc.conf.bak`, `amd-oc.conf.bak`, and `hiveos-local-oc.json.bak` are created before any parameter updates are saved. Rigs can be instantly rolled back to their last-known stable configuration using the "Revert Settings" button.
+7. 📝 **Structured Server Logging**: Critical operations, updates, and authorization failures are written with timestamped severity tags directly to `/var/log/hiveos-local.log` (never writing access PINs).
+8. 🌐 **Fleet Manager Integration**: A centralized, PIN-authenticated Dockerized manager is included under the `fleet-manager/` subdirectory to aggregate statistics, monitor temperatures, check live speeds, view logs, and remotely tune GPU overclocks across all your local mining rig nodes.
 
 ---
 
@@ -67,15 +68,19 @@ Log in using the displayed 6-digit PIN.
 
 Overclocking optimizes the graphics card's hashrate (speed) and reduces power draw (heat). Use the following guidelines to configure settings inside the dashboard:
 
-### NVIDIA GPU Overclocking
+### NVIDIA GPU Overclocking (RTX 30 / 40 / 50-Series Ready)
 
-1. **Core Clock (Offset vs. Absolute/Locked)**:
-   - **Offset Mode**: Enters a relative shift (e.g. `-200` or `+100`). This shifts the entire clock curve.
-   - **Locked Core Clock (Recommended)**: Entering any value **above 500** (e.g. `1450` or `1500`) locks the GPU core to that exact frequency. This significantly reduces temperature and power consumption while maintaining maximum hashrate.
-2. **Memory Clock Offset**:
-   - In Linux (HiveOS), memory clocks are **effectively doubled** compared to Windows. If you use a `+1000` memory offset in Windows, you must enter `2000` in HiveOS.
-3. **Power Limit (Watts)**:
-   - Limits the maximum power the GPU is allowed to consume. When using a Locked Core Clock, you can set the Power Limit to `0` (or leave it blank), as the locked core speed automatically handles power management.
+1. **Separate Locked Core Clock & Core Clock Offset (True Linux Undervolting)**:
+   - Unlike HiveOS's single core clock field (which caps offsets at `+499 MHz` and prevents combining a lock + offset), **HiveOS-Local** exposes **Locked Core Clock** (`0` or `500–3600 MHz`) and **Core Clock Offset** (`-1000` to `+1500 MHz`) as separate controls applied directly via HiveOS's bundled `nvtool` (with automatic `nvidia-smi` fallback).
+   - **RTX 50-Series Undervolting Example**: Set **Locked Core Clock** to `2900` MHz and **Core Clock Offset** to `+600` MHz. The GPU runs locked at `2900 MHz` while drawing voltage from the `2900 - 600 = 2300 MHz` point on the V/F curve — dramatically reducing power draw and heat even on cards with high power limits. The modal also shows a live effective V/F preview as you type.
+2. **Separate Memory Clock Offset & Locked Memory Clock**:
+   - **Memory Clock Offset** (`-2000` to `+6000 MHz`): In Linux (HiveOS), memory offsets are **doubled** compared to Windows (Windows `+1000` = HiveOS `2000`). Extended range supports GDDR7 / RTX 50 cards.
+   - **Locked Memory Clock** (`0` or `400–15000 MHz`): Optional static memory clock lock (e.g., `810` or `5001` MHz for core-heavy algorithms).
+3. **Power Limit (Watts) & Fan Speed (%)**:
+   - Power limits accept `0–1000 W` and automatically display your GPU's real hardware min–max range reported by `nvidia-smi`. Set to `0` for card defaults.
+4. **Multi-GPU Target Scope & Boot Persistence**:
+   - Apply settings to **Only this GPU**, **All same-model GPUs**, or **All NVIDIA GPUs** in one step.
+   - Enable **"Auto-apply Local Overclocks on Boot"** in the dashboard to automatically re-apply saved extended `nvtool` profiles after a rig reboot (disabled by default so it won't override HiveOS Cloud unless desired).
 
 ### AMD GPU Overclocking
 
@@ -96,9 +101,11 @@ HiveOS-Local interfaces directly with the native HiveOS configurations stored in
 
 - **/hive-config/rig.conf**: Parsed to display the rig's local designation (Rig ID, Active Miner, and HiveOS version).
 - **/hive-config/wallet.conf**: Parsed to extract the active mined coin/cryptocurrency symbol.
-- **/hive-config/nvidia-oc.conf**: Spliced when saving NVIDIA overclocks. Contains space-separated parameters mapping to GPU indices (e.g. `CORE="100 120 0"`). After writing, it executes `sudo /hive/sbin/nvidia-oc` to apply parameters immediately.
-- **/hive-config/amd-oc.conf**: Spliced when saving AMD overclocks. After writing, it executes `sudo /hive/sbin/amd-oc` to apply changes.
-- **/hive-config/dashboard.key**: Stores the 6-digit PIN used for dashboard authorization.
+- **/hive-config/nvidia-oc.conf**: Read and written using native HiveOS keys (`CLOCK`, `MEM`, `PLIMIT`, `FAN`, with automatic migration from legacy keys).
+- **/hive-config/hiveos-local-oc.json**: Stores extended per-GPU profiles (`core_lock`, `core_offset`, `mem_lock`, `mem_offset`, `pl`, `fan`, Intel power caps, and the `auto_apply_on_boot` preference) with `0600` permissions. Applied directly via `nvtool` (`--setclocks` + `--setcoreoffset`, bypassing HiveOS's `+499 MHz` cap without modifying `/hive/sbin/nvidia-oc`).
+- **/hive-config/amd-oc.conf**: Read and written using native HiveOS keys (`CORE_CLOCK`, `MEM_CLOCK`, `CORE_VDDC`, `CORE_STATE`, `VDDCI`, `MVDD`, `FAN`, `PL`, `REF`). After writing, executes `sudo /hive/sbin/amd-oc`.
+- **/run/hive/last_stat.json**: Read-only telemetry source used to display live per-GPU hashrates and dynamic units (`H/s`, `KH/s`, `MH/s`, `GH/s`, `Sol/s`).
+- **/hive-config/dashboard.key**: Stores the 6-digit CSPRNG PIN (`0600`) used for dashboard authorization.
 
 ---
 
@@ -119,7 +126,7 @@ The dashboard offers advanced local command options inside the dashboard:
 - **Rig Power Actions**: Gracefully reboot or shutdown the system hardware remotely using whitelisted calls to `/hive/sbin/sreboot`.
 - **Live console log streaming**: Click "View Miner Log" to launch a scrollable terminal streaming your active miner log outputs updated in real-time.
 - **Hashrate Watchdog & Autofan Tuning**: Configure low hashrate reboot conditions and GPU core/memory temperature fan ranges directly on the rig.
-- **Profile Presets (Flight Sheets)**: Save your current configurations as named presets and hot-swap between coins and wallets locally.
+- **Profile Presets (Flight Sheets + Overclocks)**: Save your active coin, wallet, miner, *and* GPU overclock profiles (including NVIDIA Lock + Offset settings) as named presets and hot-swap everything locally in one click.
 - **Emergency Flight Sheet Configurer**: Directly edit and apply Coin, Wallet Address, Pool server connections, and selected Miner variables without SSH.
 - **Local Network & Hardware Diagnostics**: Check default gateway, DNS, WAN, and HiveOS cloud ping times, and parse tail outputs of kernel GPU driver error messages.
 - **Emergency Overclock Reset to Stock**: Instantly blank all GPU overclocks to safe factory stock limits with one click to recover from instability or freezes.

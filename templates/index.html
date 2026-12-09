@@ -5,15 +5,10 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>HiveOS Local GPU Manager</title>
     
-    <!-- Google Fonts -->
-    <link rel="preconnect" href="https://fonts.googleapis.com">
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700&display=swap" rel="stylesheet">
-    
-    <!-- Bootstrap 5 CSS -->
-    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/style.css" rel="stylesheet">
-    <!-- Bootstrap Icons -->
-    <link href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.10.5/font/bootstrap-icons.css" rel="stylesheet">
+    <!-- Bootstrap 5 CSS (Bundled Locally for 100% Offline Reliability) -->
+    <link href="/static/vendor/bootstrap/bootstrap.min.css" rel="stylesheet">
+    <!-- Bootstrap Icons (Bundled Locally) -->
+    <link href="/static/vendor/bootstrap-icons/bootstrap-icons.min.css" rel="stylesheet">
     
     <!-- Custom Premium Styles -->
     <link rel="stylesheet" href="/static/css/style.css">
@@ -51,7 +46,7 @@
                     <i class="bi bi-laptop me-1"></i> <span id="localIpAddress">Scanning...</span>
                 </div>
                 <div class="badge bg-dark-card border border-secondary-subtle py-2 px-3 text-secondary-emphasis">
-                    <i class="bi bi-tag-fill me-1"></i> v<span id="dashboardVersion">1.0.0</span>
+                    <i class="bi bi-tag-fill me-1"></i> v<span id="dashboardVersion">1.1.0</span>
                 </div>
             </div>
         </header>
@@ -328,6 +323,23 @@
                             </div>
                         </form>
 
+                        <!-- Local Overclock Persistence & Engine Status -->
+                        <div class="mt-4 border-top border-secondary-subtle pt-3">
+                            <h3 class="h6 fw-bold mb-3 text-secondary-emphasis d-flex justify-content-between align-items-center">
+                                <span><i class="bi bi-lightning-charge text-primary"></i> Extended Overclock Engine</span>
+                                <span id="nvtoolStatusBadge" class="badge bg-secondary small">Checking nvtool...</span>
+                            </h3>
+                            <div class="bg-dark-card p-3 rounded border border-secondary-subtle d-flex justify-content-between align-items-center gap-3">
+                                <div>
+                                    <div class="fw-semibold small text-white">Auto-apply Local Overclocks on Boot</div>
+                                    <div class="small text-muted">Re-applies saved NVIDIA Lock + Offset &amp; Intel power caps via <code>nvtool</code> after rig reboot. Keep disabled if you prefer HiveOS Cloud to control boot OCs.</div>
+                                </div>
+                                <div class="form-check form-switch m-0">
+                                    <input class="form-check-input" type="checkbox" role="switch" id="autoApplyBootToggle" style="width: 2.5rem; height: 1.3rem; cursor: pointer;">
+                                </div>
+                            </div>
+                        </div>
+
                         <!-- System Updates section -->
                         <div class="mt-4 border-top border-secondary-subtle pt-3">
                             <h3 class="h6 fw-bold mb-3 text-secondary-emphasis">
@@ -336,7 +348,7 @@
                             <div class="d-flex justify-content-between align-items-center bg-dark-card p-3 rounded border border-secondary-subtle">
                                 <div class="d-flex align-items-center gap-2">
                                     <span class="small text-muted">Current Version:</span>
-                                    <span class="badge bg-secondary-subtle text-secondary-emphasis fw-bold font-monospace">v<span id="currentVerText">1.0.0</span></span>
+                                    <span class="badge bg-secondary-subtle text-secondary-emphasis fw-bold font-monospace">v<span id="currentVerText">1.1.0</span></span>
                                 </div>
                                 <button id="manualCheckUpdateBtn" class="btn btn-sm btn-outline-info fw-semibold d-flex align-items-center gap-1">
                                     <i class="bi bi-arrow-repeat"></i> Check for Updates
@@ -466,11 +478,17 @@
                         
                         <!-- Save Preset Form -->
                         <form id="savePresetForm" class="border-top border-secondary-subtle pt-3">
-                            <div class="input-group">
+                            <div class="input-group mb-2">
                                 <input type="text" class="form-control form-control-sm bg-dark-input text-white border-secondary-subtle" id="newPresetName" placeholder="New preset name (e.g. Kaspa Profile)" required>
                                 <button class="btn btn-primary btn-sm fw-semibold" type="submit">
                                     <i class="bi bi-save2"></i> Save Preset
                                 </button>
+                            </div>
+                            <div class="form-check">
+                                <input class="form-check-input" type="checkbox" id="presetIncludeOc" checked>
+                                <label class="form-check-label small text-muted" for="presetIncludeOc">
+                                    Include active GPU overclock profiles (NVIDIA / AMD / Local Lock+Offset)
+                                </label>
                             </div>
                         </form>
                     </div>
@@ -487,12 +505,12 @@
                 <div class="row g-4">
                     <div class="col-md-6">
                         <div class="guide-box">
-                            <h4 class="h6 fw-bold text-primary"><i class="bi bi-cpu"></i> NVIDIA Overclocking Rules</h4>
+                            <h4 class="h6 fw-bold text-primary"><i class="bi bi-cpu"></i> NVIDIA Overclocking Rules (RTX 30 / 40 / 50 Ready)</h4>
                             <ul>
-                                <li><strong>Core Clock Offset (MHz):</strong> Enter values like <code>-200</code> or <code>+150</code> to offset the graphics clock.</li>
-                                <li><strong>Absolute Core Clock (MHz):</strong> Enter a value <strong>above 500</strong> (e.g. <code>1450</code>) to lock the core clock to that exact frequency. This reduces heat and power consumption. (Recommended for RTX cards).</li>
-                                <li><strong>Memory Clock Offset (MHz):</strong> In HiveOS (Linux), memory clocks are <strong>doubled</strong> compared to Windows. E.g., if you set <code>+1000</code> in Windows, enter <code>2000</code> in HiveOS.</li>
-                                <li><strong>Power Limit (Watts):</strong> Limit the maximum power. Setting it to <code>0</code> or leaving it blank disables limits (allowing maximum base spec).</li>
+                                <li><strong>Separate Lock + Offset (Undervolting):</strong> Combine <strong>Locked Core Clock</strong> (e.g., <code>2900</code> MHz) with a positive <strong>Core Offset</strong> (e.g., <code>+600</code> MHz). The GPU stays locked at 2900 MHz while pulling voltage from the <code>2900 - 600 = 2300 MHz</code> curve point — ideal for RTX 50-series cards with high power limits.</li>
+                                <li><strong>No +499 MHz Limit:</strong> Applied directly via HiveOS's native <code>nvtool</code>, supporting core offsets up to <code>+1500 MHz</code> and locked core clocks up to <code>3600 MHz</code>.</li>
+                                <li><strong>Memory Offset vs. Memory Lock:</strong> Use <strong>Memory Offset</strong> (Linux doubled values, e.g., Windows +1000 = <code>2000</code>, up to <code>+6000</code> for GDDR7) or <strong>Locked Memory Clock</strong> (e.g., <code>810</code> or <code>5001</code> MHz for core-heavy algorithms).</li>
+                                <li><strong>Power Limit (Watts):</strong> Caps max wattage (up to <code>1000 W</code>). Set to <code>0</code> to use factory defaults when controlling efficiency via Locked Core + Offset.</li>
                             </ul>
                         </div>
                     </div>
@@ -541,63 +559,109 @@
 
     <!-- Overclock Modal (NVIDIA) -->
     <div class="modal fade" id="nvOcModal" tabindex="-1" aria-labelledby="nvOcModalLabel" aria-hidden="true">
-        <div class="modal-dialog modal-dialog-centered">
+        <div class="modal-dialog modal-dialog-centered modal-lg">
             <div class="modal-content glass-modal border border-secondary-subtle">
                 <div class="modal-header">
-                    <h5 class="modal-title fw-bold" id="nvOcModalLabel">
-                        <i class="bi bi-sliders text-primary me-2"></i> NVIDIA Overclock - GPU <span class="gpu-index-placeholder"></span>
-                    </h5>
+                    <div>
+                        <h5 class="modal-title fw-bold" id="nvOcModalLabel">
+                            <i class="bi bi-sliders text-primary me-2"></i> NVIDIA Overclock &amp; Undervolt - GPU <span class="gpu-index-placeholder"></span>
+                        </h5>
+                        <div class="small text-muted" id="nvModalGpuModel">NVIDIA GPU</div>
+                    </div>
                     <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
                 </div>
                 <form id="nvOcForm">
                     <input type="hidden" name="index" class="gpu-index-input">
                     <input type="hidden" name="brand" value="NVIDIA">
                     <div class="modal-body">
-                        <div class="alert alert-warning small border-warning-subtle" role="alert">
-                            <i class="bi bi-exclamation-triangle-fill"></i> <strong>Safety Warning:</strong> Apply settings in small steps. Aggressive overclocks will crash the system!
-                        </div>
-                        
-                        <div class="mb-3">
-                            <label for="nvCore" class="form-label fw-medium d-flex justify-content-between">
-                                Core Clock (MHz)
-                                <span class="text-muted small">Offset OR Locked</span>
-                            </label>
-                            <input type="number" class="form-control bg-dark-input" id="nvCore" name="core" placeholder="e.g. -200 or 1450">
-                            <div class="form-text small">
-                                <strong>Novice Tip:</strong> Offset uses +/- (e.g. -200). Locked uses absolute value > 500 (e.g. 1450).
-                            </div>
+                        <div class="alert alert-warning small border-warning-subtle py-2 mb-3" role="alert">
+                            <i class="bi bi-exclamation-triangle-fill"></i> <strong>Safety Warning:</strong> Adjust clocks and offsets in small steps. High offsets combined with locked clocks undervolt the core — too high an offset can cause driver crashes.
                         </div>
 
-                        <div class="mb-3">
-                            <label for="nvMem" class="form-label fw-medium d-flex justify-content-between">
-                                Memory Clock Offset (MHz)
-                                <span class="text-muted small">Linux values are doubled</span>
-                            </label>
-                            <input type="number" class="form-control bg-dark-input" id="nvMem" name="mem" placeholder="e.g. 2000">
-                            <div class="form-text small">
-                                <strong>Novice Tip:</strong> In HiveOS, double the Windows offset value (e.g. Windows +1000 = HiveOS 2000).
+                        <div class="row g-3">
+                            <div class="col-md-6">
+                                <label for="nvCoreLock" class="form-label fw-medium d-flex justify-content-between">
+                                    <span>Locked Core Clock (MHz)</span>
+                                    <span class="text-muted small">0 or 500–3600</span>
+                                </label>
+                                <input type="number" class="form-control bg-dark-input" id="nvCoreLock" name="core_lock" min="0" max="3600" placeholder="e.g. 2900 (0 = unlocked)">
+                                <div class="form-text small">
+                                    Absolute core frequency cap (<code>nvtool --setclocks</code>). Set <code>0</code> to unlock.
+                                </div>
                             </div>
-                        </div>
 
-                        <div class="mb-3">
-                            <label for="nvPl" class="form-label fw-medium">Power Limit (Watts)</label>
-                            <input type="number" class="form-control bg-dark-input" id="nvPl" name="pl" placeholder="e.g. 220">
-                            <div class="form-text small">
-                                Maximum power cap. Set to 0 to use card defaults.
+                            <div class="col-md-6">
+                                <label for="nvCoreOffset" class="form-label fw-medium d-flex justify-content-between">
+                                    <span>Core Clock Offset (MHz)</span>
+                                    <span class="text-muted small">-1000 to +1500</span>
+                                </label>
+                                <input type="number" class="form-control bg-dark-input" id="nvCoreOffset" name="core_offset" min="-1000" max="1500" placeholder="e.g. 600 (no +499 cap)">
+                                <div class="form-text small">
+                                    Shifts the V/F curve (<code>nvtool --setcoreoffset</code>). Combine positive offset + lock to undervolt.
+                                </div>
                             </div>
-                        </div>
 
-                        <div class="mb-3">
-                            <label for="nvFan" class="form-label fw-medium">Fan Speed (%)</label>
-                            <input type="number" class="form-control bg-dark-input" id="nvFan" name="fan" min="0" max="100" placeholder="e.g. 60">
-                            <div class="form-text small">
-                                Set fan speed percentage. Set to 0 or leave blank for Auto Fan control.
+                            <div class="col-12">
+                                <div id="nvVfPreview" class="alert alert-secondary small py-2 mb-0 d-none" role="status"></div>
+                            </div>
+
+                            <div class="col-md-6">
+                                <label for="nvMemOffset" class="form-label fw-medium d-flex justify-content-between">
+                                    <span>Memory Clock Offset (MHz)</span>
+                                    <span class="text-muted small">-2000 to +6000</span>
+                                </label>
+                                <input type="number" class="form-control bg-dark-input" id="nvMemOffset" name="mem_offset" min="-2000" max="6000" placeholder="e.g. 2000">
+                                <div class="form-text small">
+                                    Linux doubled offset (Windows +1000 = HiveOS <code>2000</code>).
+                                </div>
+                            </div>
+
+                            <div class="col-md-6">
+                                <label for="nvMemLock" class="form-label fw-medium d-flex justify-content-between">
+                                    <span>Locked Memory Clock (MHz)</span>
+                                    <span class="text-muted small">0 or 400–15000</span>
+                                </label>
+                                <input type="number" class="form-control bg-dark-input" id="nvMemLock" name="mem_lock" min="0" max="15000" placeholder="e.g. 5001 or 810 (0 = unlocked)">
+                                <div class="form-text small">
+                                    Optional fixed VRAM lock (<code>nvtool --setmem</code>). Set <code>0</code> to leave unlocked.
+                                </div>
+                            </div>
+
+                            <div class="col-md-6">
+                                <label for="nvPl" class="form-label fw-medium d-flex justify-content-between">
+                                    <span>Power Limit (Watts)</span>
+                                    <span class="text-muted small" id="nvPlRangeHint">0–1000 W</span>
+                                </label>
+                                <input type="number" class="form-control bg-dark-input" id="nvPl" name="pl" min="0" max="1000" placeholder="e.g. 220 (0 = default)">
+                                <div class="form-text small">
+                                    Maximum power cap in Watts. Set <code>0</code> for factory default limit.
+                                </div>
+                            </div>
+
+                            <div class="col-md-6">
+                                <label for="nvFan" class="form-label fw-medium d-flex justify-content-between">
+                                    <span>Fan Speed (%)</span>
+                                    <span class="text-muted small">0–100%</span>
+                                </label>
+                                <input type="number" class="form-control bg-dark-input" id="nvFan" name="fan" min="0" max="100" placeholder="e.g. 60 (0 = Auto)">
+                                <div class="form-text small">
+                                    Fixed fan duty cycle. Set <code>0</code> or leave blank for Auto / Autofan control.
+                                </div>
+                            </div>
+
+                            <div class="col-12 pt-2 border-top border-secondary-subtle">
+                                <label for="nvApplyScope" class="form-label fw-medium small text-muted mb-1">Apply Target Scope</label>
+                                <select class="form-select form-select-sm bg-dark-input text-white border-secondary-subtle" id="nvApplyScope" name="apply_scope">
+                                    <option value="single">Only this GPU</option>
+                                    <option value="same_model">All GPUs of the same model on this rig</option>
+                                    <option value="all">All NVIDIA GPUs on this rig</option>
+                                </select>
                             </div>
                         </div>
                     </div>
                     <div class="modal-footer">
                         <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancel</button>
-                        <button type="submit" class="btn btn-primary">Apply Settings</button>
+                        <button type="submit" class="btn btn-primary fw-semibold">Apply Settings</button>
                     </div>
                 </form>
             </div>
@@ -676,11 +740,70 @@
                                 <input type="number" class="form-control bg-dark-input" id="amdFan" name="fan" min="0" max="100" placeholder="e.g. 60">
                                 <div class="form-text small">Use 0 for Auto Fan.</div>
                             </div>
+
+                            <div class="col-12 pt-2 border-top border-secondary-subtle">
+                                <label for="amdApplyScope" class="form-label fw-medium small text-muted mb-1">Apply Target Scope</label>
+                                <select class="form-select form-select-sm bg-dark-input text-white border-secondary-subtle" id="amdApplyScope" name="apply_scope">
+                                    <option value="single">Only this GPU</option>
+                                    <option value="same_model">All GPUs of the same model on this rig</option>
+                                    <option value="all">All AMD GPUs on this rig</option>
+                                </select>
+                            </div>
                         </div>
                     </div>
                     <div class="modal-footer">
                         <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancel</button>
                         <button type="submit" class="btn btn-success">Apply Settings</button>
+                    </div>
+                </form>
+            </div>
+        </div>
+    </div>
+
+    <!-- Overclock Modal (Intel Arc) -->
+    <div class="modal fade" id="intelOcModal" tabindex="-1" aria-labelledby="intelOcModalLabel" aria-hidden="true">
+        <div class="modal-dialog modal-dialog-centered">
+            <div class="modal-content glass-modal border border-secondary-subtle">
+                <div class="modal-header">
+                    <div>
+                        <h5 class="modal-title fw-bold" style="color: #00c4ff;" id="intelOcModalLabel">
+                            <i class="bi bi-sliders me-2"></i> Intel Arc Power Tuning - GPU <span class="gpu-index-placeholder"></span>
+                        </h5>
+                        <div class="small text-muted" id="intelModalGpuModel">Intel Arc GPU</div>
+                    </div>
+                    <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+                </div>
+                <form id="intelOcForm">
+                    <input type="hidden" name="index" class="gpu-index-input">
+                    <input type="hidden" name="brand" value="INTEL">
+                    <div class="modal-body">
+                        <div id="intelOcUnsupportedAlert" class="alert alert-info small d-none" role="alert">
+                            <i class="bi bi-info-circle-fill"></i> This Intel GPU driver does not expose a writable <code>power1_cap</code> sysfs control. Telemetry monitoring remains active.
+                        </div>
+                        <div id="intelOcControls">
+                            <div class="mb-3">
+                                <label for="intelPl" class="form-label fw-medium d-flex justify-content-between">
+                                    <span>Power Limit Cap (Watts)</span>
+                                    <span class="text-muted small" id="intelPlRangeHint">sysfs power1_cap</span>
+                                </label>
+                                <input type="number" class="form-control bg-dark-input" id="intelPl" name="pl" min="0" max="600" placeholder="e.g. 150 (0 = default)">
+                                <div class="form-text small">
+                                    Sets Linux hwmon <code>power1_cap</code> in Watts. Set <code>0</code> to restore hardware default.
+                                </div>
+                            </div>
+                            <div class="mb-2">
+                                <label for="intelApplyScope" class="form-label fw-medium small text-muted mb-1">Apply Target Scope</label>
+                                <select class="form-select form-select-sm bg-dark-input text-white border-secondary-subtle" id="intelApplyScope" name="apply_scope">
+                                    <option value="single">Only this GPU</option>
+                                    <option value="same_model">All GPUs of the same model on this rig</option>
+                                    <option value="all">All Intel GPUs on this rig</option>
+                                </select>
+                            </div>
+                        </div>
+                    </div>
+                    <div class="modal-footer">
+                        <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Close</button>
+                        <button type="submit" id="intelOcSubmitBtn" class="btn btn-info fw-semibold text-dark">Apply Power Cap</button>
                     </div>
                 </form>
             </div>
@@ -796,8 +919,8 @@
         </div>
     </div>
 
-    <!-- Bootstrap 5 JS -->
-    <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"></script>
+    <!-- Bootstrap 5 JS (Bundled Locally for 100% Offline Reliability) -->
+    <script src="/static/vendor/bootstrap/bootstrap.bundle.min.js"></script>
     <!-- Custom Application Logic -->
     <script src="/static/js/app.js"></script>
 </body>

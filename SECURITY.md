@@ -52,8 +52,8 @@ Because this software interfaces directly with hardware clocks and runs as `root
   - Access the server using the VPN-assigned IP address.
 
 ### 3.2. Access PIN Management
-- **PIN Location**: The generated access PIN is stored in plaintext inside `/hive-config/dashboard.key` on HiveOS rigs.
-- **File System Permissions**: On a real HiveOS rig, the installation script automatically restricts read/write permissions on the key file using `chmod 600`. Only the root user can view the PIN on the host machine.
+- **PIN Generation & Storage**: The 6-digit access PIN is generated using Python's cryptographically secure `secrets` module and stored inside `/hive-config/dashboard.key` (`chmod 600`). It is never written to `/var/log/hiveos-local.log` or printed to stdout on service restarts.
+- **Cookie & CSRF Hardening**: Both the main rig dashboard and Fleet Manager enforce `HttpOnly` and `SameSite=Lax` session cookies, constant-time `secrets.compare_digest()` verification, and `X-CSRF-Token` validation on state-modifying API calls.
 - **PIN Rotation**: If your PIN is compromised or you want to rotate it, run these commands inside the host terminal:
   ```bash
   # Delete the current key file
@@ -70,6 +70,7 @@ Because this software interfaces directly with hardware clocks and runs as `root
 - **Running context**: The background service `hiveos-local` runs as the `root` user by default. This is required because querying metrics (e.g., reading card stats from `sysfs` or running `nvidia-smi` to read power draw), toggling CPU hugepages, controlling miner states, and executing GPU settings (`nvidia-oc` and `amd-oc`) requires root-level hardware interface access.
 - **Guideline**: Do not edit the systemd unit `ExecStart` parameters to run as a standard user unless you have specifically configured `sudoers` passwordless permissions for:
   - `/usr/bin/nvidia-smi`
+  - `/hive/sbin/nvtool` (direct NVIDIA locked core + core offset application)
   - `/hive/sbin/nvidia-oc`
   - `/hive/sbin/amd-oc`
   - `/hive/bin/hugepages`

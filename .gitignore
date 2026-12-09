@@ -8,3 +8,5 @@ mock_rig.conf
 .vscode/
 venv/
 env/
+*.log
+fleet-manager/data/

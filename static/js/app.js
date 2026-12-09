@@ -1,6 +1,48 @@
-// Global state to store overclock configurations
+// Global state to store overclock configurations and latest GPU telemetry
 let activeOverclocks = {};
+let latestGpus = [];
 let csrfToken = '';
+let tuningLoaded = false;
+
+// HTML Escaping Utility to prevent XSS from host/miner telemetry
+function escapeHTML(str) {
+    if (str === null || str === undefined) return '';
+    return str.toString()
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#x27;');
+}
+
+// Live Effective Voltage/Frequency Curve Preview for NVIDIA Separate Lock + Offset
+function updateNvVfPreview() {
+    const previewEl = document.getElementById('nvVfPreview');
+    if (!previewEl) return;
+
+    const lockVal = parseInt(document.getElementById('nvCoreLock')?.value || '0', 10) || 0;
+    const offsetVal = parseInt(document.getElementById('nvCoreOffset')?.value || '0', 10) || 0;
+
+    if (lockVal >= 500 && offsetVal > 0) {
+        const effectiveVPoint = Math.max(0, lockVal - offsetVal);
+        previewEl.className = 'alert alert-success small py-2 mb-0';
+        previewEl.innerHTML = `<i class="bi bi-lightning-charge-fill me-1"></i> <strong>Undervolt Preview:</strong> Core locked at <code>${lockVal} MHz</code> using the <code>~${effectiveVPoint} MHz</code> voltage point (<code>-${offsetVal} MHz</code> effective undervolt).`;
+    } else if (lockVal >= 500 && offsetVal < 0) {
+        const effectiveVPoint = lockVal - offsetVal;
+        previewEl.className = 'alert alert-warning small py-2 mb-0';
+        previewEl.innerHTML = `<i class="bi bi-exclamation-triangle-fill me-1"></i> <strong>Notice:</strong> Combining a negative offset (<code>${offsetVal} MHz</code>) with a core lock increases voltage to the <code>~${effectiveVPoint} MHz</code> point. Use a positive offset to undervolt.`;
+    } else if (lockVal >= 500 && offsetVal === 0) {
+        previewEl.className = 'alert alert-info small py-2 mb-0';
+        previewEl.innerHTML = `<i class="bi bi-lock-fill me-1"></i> <strong>Locked Core Mode:</strong> Core locked at <code>${lockVal} MHz</code> on stock voltage curve. Add a positive offset (e.g. <code>+200</code> to <code>+600</code>) to undervolt further.`;
+    } else if (lockVal === 0 && offsetVal !== 0) {
+        const sign = offsetVal > 0 ? '+' : '';
+        previewEl.className = 'alert alert-secondary small py-2 mb-0';
+        previewEl.innerHTML = `<i class="bi bi-sliders me-1"></i> <strong>Offset-Only Mode:</strong> Shifting stock boost curve by <code>${sign}${offsetVal} MHz</code> with unlocked core clocks.`;
+    } else {
+        previewEl.className = 'alert alert-secondary small py-2 mb-0 d-none';
+        previewEl.textContent = '';
+    }
+}
 
 document.addEventListener('DOMContentLoaded', function() {
     // 1. Theme Toggle Logic
@@ -60,9 +102,13 @@ document.addEventListener('DOMContentLoaded', function() {
             if (response.ok && data.success) {
                 csrfToken = data.csrf_token;
                 loginOverlay.classList.add('d-none');
+                loginOverlay.classList.remove('d-flex');
                 loginError.classList.add('d-none');
                 revertBtn.classList.remove('d-none');
+                const resetClocksBtn = document.getElementById('emergencyResetClocksBtn');
+                if (resetClocksBtn) resetClocksBtn.classList.remove('d-none');
                 showToast("Authorized successfully!", true);
+                loadTuningSettings();
                 fetchStats();
             } else {
                 loginError.classList.remove('d-none');
@@ -217,6 +263,51 @@ document.addEventListener('DOMContentLoaded', function() {
         e.preventDefault();
         submitOverclock(this, 'amdOcModal');
     });
+
+    const intelOcForm = document.getElementById('intelOcForm');
+    if (intelOcForm) {
+        intelOcForm.addEventListener('submit', function(e) {
+            e.preventDefault();
+            submitOverclock(this, 'intelOcModal');
+        });
+    }
+
+    // Live V/F Undervolt Preview listeners
+    ['nvCoreLock', 'nvCoreOffset'].forEach(id => {
+        const el = document.getElementById(id);
+        if (el) el.addEventListener('input', updateNvVfPreview);
+    });
+
+    // Auto-apply Local OC on Boot toggle
+    const autoApplyBootToggle = document.getElementById('autoApplyBootToggle');
+    if (autoApplyBootToggle) {
+        autoApplyBootToggle.addEventListener('change', async function() {
+            const enabled = this.checked;
+            this.disabled = true;
+            try {
+                const res = await fetch('/api/overclock/settings', {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'X-CSRF-Token': csrfToken
+                    },
+                    body: JSON.stringify({ auto_apply_on_boot: enabled })
+                });
+                const data = await res.json();
+                if (res.ok && data.success) {
+                    showToast(data.message, true);
+                } else {
+                    this.checked = !enabled;
+                    showToast(data.message || "Failed to update boot OC setting.", false);
+                }
+            } catch (err) {
+                this.checked = !enabled;
+                showToast("Network error saving boot OC setting.", false);
+            } finally {
+                this.disabled = false;
+            }
+        });
+    }
 
     // Apply update trigger
     const applyUpdateBtn = document.getElementById('applyUpdateBtn');
@@ -558,7 +649,9 @@ document.addEventListener('DOMContentLoaded', function() {
     document.getElementById('savePresetForm').addEventListener('submit', async function(e) {
         e.preventDefault();
         const input = document.getElementById('newPresetName');
+        const includeOcEl = document.getElementById('presetIncludeOc');
         const name = input.value.trim();
+        const include_oc = includeOcEl ? includeOcEl.checked : true;
         const btn = this.querySelector('button[type="submit"]');
         btn.disabled = true;
         
@@ -569,7 +662,7 @@ document.addEventListener('DOMContentLoaded', function() {
                     'Content-Type': 'application/json',
                     'X-CSRF-Token': csrfToken
                 },
-                body: JSON.stringify({ name: name })
+                body: JSON.stringify({ name: name, include_oc: include_oc })
             });
             const data = await response.json();
             if (response.ok && data.success) {
@@ -615,7 +708,9 @@ async function fetchStats() {
         
         // Handle 401 Unauthorized status
         if (response.status === 401) {
-            document.getElementById('loginOverlay').classList.remove('d-none');
+            const overlay = document.getElementById('loginOverlay');
+            overlay.classList.remove('d-none');
+            overlay.classList.add('d-flex');
             document.getElementById('revertSettingsBtn').classList.add('d-none');
             document.getElementById('emergencyResetClocksBtn').classList.add('d-none');
             return;
@@ -625,16 +720,43 @@ async function fetchStats() {
         
         const data = await response.json();
         
-        // Hide login if active
-        if (!document.getElementById('loginOverlay').classList.contains('d-none')) {
-            document.getElementById('loginOverlay').classList.add('d-none');
-            document.getElementById('revertSettingsBtn').classList.remove('d-none');
-            document.getElementById('emergencyResetClocksBtn').classList.remove('d-none');
+        // Sync CSRF token from active authenticated session (fixes page reload POSTs)
+        if (data.csrf_token) {
+            csrfToken = data.csrf_token;
+        }
+
+        // Hide login if active and ensure action buttons + tuning configs load once
+        const overlay = document.getElementById('loginOverlay');
+        if (!overlay.classList.contains('d-none')) {
+            overlay.classList.add('d-none');
+            overlay.classList.remove('d-flex');
+        }
+        document.getElementById('revertSettingsBtn').classList.remove('d-none');
+        document.getElementById('emergencyResetClocksBtn').classList.remove('d-none');
+        if (!tuningLoaded) {
+            tuningLoaded = true;
             loadTuningSettings();
         }
         
-        // Save OC data globally to prefill forms
-        activeOverclocks = data.overclocks;
+        // Save OC and GPU data globally to prefill modals
+        activeOverclocks = data.overclocks || {};
+        latestGpus = data.gpus || [];
+
+        // Update nvtool engine badge & boot auto-apply toggle
+        const nvtoolBadge = document.getElementById('nvtoolStatusBadge');
+        if (nvtoolBadge) {
+            if (data.system.nvtool_available) {
+                nvtoolBadge.className = 'badge bg-success small';
+                nvtoolBadge.textContent = 'nvtool Ready';
+            } else {
+                nvtoolBadge.className = 'badge bg-warning text-dark small';
+                nvtoolBadge.textContent = 'nvidia-smi Fallback';
+            }
+        }
+        const bootToggle = document.getElementById('autoApplyBootToggle');
+        if (bootToggle && !bootToggle.disabled) {
+            bootToggle.checked = Boolean(activeOverclocks.auto_apply_on_boot);
+        }
         
         // Update header & badges
         document.getElementById('localIpAddress').textContent = data.system.local_ip + ':1337';
@@ -655,19 +777,20 @@ async function fetchStats() {
         let sumTemp = 0;
         let sumFan = 0;
         let gpuCount = data.gpus.length;
+        let displayUnit = (data.gpus[0] && data.gpus[0].hs_unit) ? data.gpus[0].hs_unit : 'MH/s';
 
         data.gpus.forEach(gpu => {
-            totalHashrate += gpu.hashrate;
-            totalPower += gpu.power;
-            sumTemp += gpu.temp;
-            sumFan += gpu.fan;
+            totalHashrate += (gpu.hashrate || 0);
+            totalPower += (gpu.power || 0);
+            sumTemp += (gpu.temp || 0);
+            sumFan += (gpu.fan || 0);
         });
 
         let avgTemp = gpuCount > 0 ? (sumTemp / gpuCount).toFixed(1) : 0;
         let avgFan = gpuCount > 0 ? (sumFan / gpuCount).toFixed(1) : 0;
 
         document.getElementById('statGpuCount').textContent = gpuCount + ' Cards';
-        document.getElementById('statTotalHashrate').textContent = totalHashrate.toFixed(2) + ' MH/s';
+        document.getElementById('statTotalHashrate').textContent = totalHashrate.toFixed(2) + ' ' + displayUnit;
         document.getElementById('statAvgTemp').textContent = avgTemp + ' °C';
         document.getElementById('statAvgFan').textContent = avgFan + ' %';
         document.getElementById('statTotalPower').textContent = totalPower.toFixed(1) + ' W';
@@ -722,8 +845,38 @@ function renderGpus(gpus) {
     }
     
     gpus.forEach(gpu => {
-        const tempClass = gpu.temp > 75 ? 'danger' : (gpu.temp > 65 ? 'warning' : 'success');
-        const fanClass = gpu.fan > 80 ? 'danger' : 'primary';
+        const tempVal = Number(gpu.temp) || 0;
+        const fanVal = Number(gpu.fan) || 0;
+        const tempClass = tempVal > 75 ? 'danger' : (tempVal > 65 ? 'warning' : 'success');
+        const fanClass = fanVal > 80 ? 'danger' : 'primary';
+        const hsUnit = gpu.hs_unit || 'MH/s';
+        const brandSafe = escapeHTML(gpu.brand);
+        const brandLower = escapeHTML((gpu.brand || '').toLowerCase());
+        const gpuIdx = parseInt(gpu.index, 10) || 0;
+
+        // Applied OC badges for NVIDIA GPUs
+        let ocSummaryHtml = '';
+        if (gpu.brand === 'NVIDIA') {
+            const prof = activeOverclocks.nvidia?.profiles?.[String(gpuIdx)] || {};
+            const badges = [];
+            if (prof.core_lock > 0) badges.push(`<span class="badge bg-primary-subtle text-primary-emphasis border border-primary-subtle">Lock ${escapeHTML(prof.core_lock)}</span>`);
+            if (prof.core_offset && prof.core_offset !== 0) {
+                const sign = prof.core_offset > 0 ? '+' : '';
+                badges.push(`<span class="badge bg-success-subtle text-success-emphasis border border-success-subtle">Offset ${sign}${escapeHTML(prof.core_offset)}</span>`);
+            }
+            if (prof.mem_lock > 0) badges.push(`<span class="badge bg-info-subtle text-info-emphasis border border-info-subtle">MemLock ${escapeHTML(prof.mem_lock)}</span>`);
+            if (prof.mem_offset && prof.mem_offset !== 0) {
+                const sign = prof.mem_offset > 0 ? '+' : '';
+                badges.push(`<span class="badge bg-secondary-subtle text-secondary-emphasis border border-secondary-subtle">Mem ${sign}${escapeHTML(prof.mem_offset)}</span>`);
+            }
+            if (badges.length > 0) {
+                ocSummaryHtml = `<div class="d-flex flex-wrap gap-1 mt-2 pt-2 border-top border-secondary-subtle">${badges.join('')}</div>`;
+            }
+        }
+
+        const btnLabel = (gpu.brand === 'INTEL' && !gpu.oc_supported)
+            ? '<i class="bi bi-info-circle"></i> Power / Driver Info'
+            : (gpu.brand === 'INTEL' ? '<i class="bi bi-sliders"></i> Edit Power Cap' : '<i class="bi bi-sliders"></i> Edit Overclocks');
         
         const cardCol = document.createElement('div');
         cardCol.className = 'col-md-6 col-lg-4';
@@ -734,25 +887,25 @@ function renderGpus(gpus) {
                     <div>
                         <!-- Card Header -->
                         <div class="gpu-header d-flex justify-content-between align-items-center mb-3">
-                            <span class="small fw-semibold text-muted">GPU ${gpu.index}</span>
-                            <span class="badge bg-accent-glow text-primary fw-bold font-monospace">${gpu.hashrate} MH/s</span>
+                            <span class="small fw-semibold text-muted">GPU ${gpuIdx}</span>
+                            <span class="badge bg-accent-glow text-primary fw-bold font-monospace">${escapeHTML(gpu.hashrate)} ${escapeHTML(hsUnit)}</span>
                         </div>
                         
                         <!-- GPU Specs -->
-                        <h3 class="h5 fw-bold mb-1">${gpu.model}</h3>
+                        <h3 class="h5 fw-bold mb-1">${escapeHTML(gpu.model)}</h3>
                         <p class="small text-muted mb-3">
-                            <span class="brand-${gpu.brand.toLowerCase()}">${gpu.brand}</span> • PCI Bus ${gpu.id}
+                            <span class="brand-${brandLower}">${brandSafe}</span> • PCI ${escapeHTML(gpu.pci_bus || gpu.id)}
                         </p>
                         
                         <!-- Temperature Progress Bar -->
                         <div class="metric-row">
                             <div class="metric-label">
                                 <span>Temperature</span>
-                                <span class="metric-value">${gpu.temp}°C</span>
+                                <span class="metric-value">${tempVal}°C</span>
                             </div>
                             <div class="progress bg-black bg-opacity-20" style="height: 8px;">
                                 <div class="progress-bar progress-bar-glow-${tempClass === 'danger' ? 'red' : (tempClass === 'success' ? 'green' : 'primary')}" 
-                                     role="progressbar" style="width: ${gpu.temp}%" aria-valuenow="${gpu.temp}" aria-valuemin="0" aria-valuemax="100"></div>
+                                     role="progressbar" style="width: ${Math.min(100, Math.max(0, tempVal))}%" aria-valuenow="${tempVal}" aria-valuemin="0" aria-valuemax="100"></div>
                             </div>
                         </div>
 
@@ -760,11 +913,11 @@ function renderGpus(gpus) {
                         <div class="metric-row">
                             <div class="metric-label">
                                 <span>Fan Speed</span>
-                                <span class="metric-value">${gpu.fan}%</span>
+                                <span class="metric-value">${fanVal}%</span>
                             </div>
                             <div class="progress bg-black bg-opacity-20" style="height: 8px;">
                                 <div class="progress-bar progress-bar-glow-${fanClass === 'danger' ? 'red' : 'primary'}" 
-                                     role="progressbar" style="width: ${gpu.fan}%" aria-valuenow="${gpu.fan}" aria-valuemin="0" aria-valuemax="100"></div>
+                                     role="progressbar" style="width: ${Math.min(100, Math.max(0, fanVal))}%" aria-valuenow="${fanVal}" aria-valuemin="0" aria-valuemax="100"></div>
                             </div>
                         </div>
 
@@ -772,24 +925,26 @@ function renderGpus(gpus) {
                         <div class="row g-2 mt-2 pt-2 border-top border-secondary-subtle text-center">
                             <div class="col-4">
                                 <div class="small text-muted">Core Clock</div>
-                                <div class="fw-semibold small">${gpu.core_clock} MHz</div>
+                                <div class="fw-semibold small">${escapeHTML(gpu.core_clock)} MHz</div>
                             </div>
                             <div class="col-4">
                                 <div class="small text-muted">Mem Clock</div>
-                                <div class="fw-semibold small">${gpu.mem_clock} MHz</div>
+                                <div class="fw-semibold small">${escapeHTML(gpu.mem_clock)} MHz</div>
                             </div>
                             <div class="col-4">
                                 <div class="small text-muted">Power</div>
-                                <div class="fw-semibold small text-danger-emphasis">${gpu.power}W <span class="text-muted small">/ ${gpu.power_limit}W</span></div>
+                                <div class="fw-semibold small text-danger-emphasis">${escapeHTML(gpu.power)}W <span class="text-muted small">/ ${escapeHTML(gpu.power_limit)}W</span></div>
                             </div>
                         </div>
+
+                        ${ocSummaryHtml}
                     </div>
                     
                     <!-- Action Buttons -->
                     <div class="mt-4">
-                        <button class="btn btn-sm btn-outline-primary w-100 py-2 fw-semibold d-flex align-items-center justify-content-center gap-1" 
-                                onclick="openOcModal('${gpu.brand}', ${gpu.index})">
-                            <i class="bi bi-sliders"></i> Edit Overclocks
+                        <button class="btn btn-sm btn-outline-primary w-100 py-2 fw-semibold d-flex align-items-center justify-content-center gap-1 open-oc-btn" 
+                                data-brand="${brandSafe}" data-index="${gpuIdx}">
+                            ${btnLabel}
                         </button>
                     </div>
                 </div>
@@ -797,6 +952,12 @@ function renderGpus(gpus) {
         `;
         
         container.appendChild(cardCol);
+    });
+
+    container.querySelectorAll('.open-oc-btn').forEach(btn => {
+        btn.addEventListener('click', function() {
+            openOcModal(this.dataset.brand, parseInt(this.dataset.index, 10));
+        });
     });
 }
 
@@ -808,18 +969,39 @@ window.openOcModal = function(brand, index) {
     const inputs = document.querySelectorAll('.gpu-index-input');
     inputs.forEach(el => el.value = index);
 
-    if (brand === "NVIDIA") {
-        const nvCore = activeOverclocks.nvidia?.core?.[index] || "";
-        const nvMem = activeOverclocks.nvidia?.mem?.[index] || "";
-        const nvPl = activeOverclocks.nvidia?.pl?.[index] || "";
-        const nvFan = activeOverclocks.nvidia?.fan?.[index] || "";
-        
-        document.getElementById('nvCore').value = nvCore === "0" ? "" : nvCore;
-        document.getElementById('nvMem').value = nvMem === "0" ? "" : nvMem;
-        document.getElementById('nvPl').value = nvPl === "0" ? "" : nvPl;
-        document.getElementById('nvFan').value = nvFan === "0" ? "" : nvFan;
+    const gpuObj = latestGpus.find(g => g.brand === brand && g.index === index) || {};
 
-        const modal = new bootstrap.Modal(document.getElementById('nvOcModal'));
+    if (brand === "NVIDIA") {
+        const prof = activeOverclocks.nvidia?.profiles?.[String(index)] || {};
+        const cLock = prof.core_lock !== undefined ? prof.core_lock : (parseInt(activeOverclocks.nvidia?.core_lock?.[index] || '0', 10) || 0);
+        const cOffset = prof.core_offset !== undefined ? prof.core_offset : (parseInt(activeOverclocks.nvidia?.core_offset?.[index] || '0', 10) || 0);
+        const mLock = prof.mem_lock !== undefined ? prof.mem_lock : (parseInt(activeOverclocks.nvidia?.mem_lock?.[index] || '0', 10) || 0);
+        const mOffset = prof.mem_offset !== undefined ? prof.mem_offset : (parseInt(activeOverclocks.nvidia?.mem_offset?.[index] || '0', 10) || 0);
+        const nvPl = prof.pl !== undefined ? prof.pl : (parseInt(activeOverclocks.nvidia?.pl?.[index] || '0', 10) || 0);
+        const nvFan = prof.fan !== undefined ? prof.fan : (parseInt(activeOverclocks.nvidia?.fan?.[index] || '0', 10) || 0);
+        
+        document.getElementById('nvCoreLock').value = cLock === 0 ? "" : cLock;
+        document.getElementById('nvCoreOffset').value = cOffset === 0 ? "" : cOffset;
+        document.getElementById('nvMemLock').value = mLock === 0 ? "" : mLock;
+        document.getElementById('nvMemOffset').value = mOffset === 0 ? "" : mOffset;
+        document.getElementById('nvPl').value = nvPl === 0 ? "" : nvPl;
+        document.getElementById('nvFan').value = nvFan === 0 ? "" : nvFan;
+        document.getElementById('nvApplyScope').value = 'single';
+
+        const modelEl = document.getElementById('nvModalGpuModel');
+        if (modelEl) modelEl.textContent = gpuObj.model || 'NVIDIA GPU';
+
+        const plHintEl = document.getElementById('nvPlRangeHint');
+        if (plHintEl) {
+            if (gpuObj.power_min > 0 && gpuObj.power_max > 0) {
+                plHintEl.textContent = `Card range: ${gpuObj.power_min}–${gpuObj.power_max} W`;
+            } else {
+                plHintEl.textContent = '0–1000 W';
+            }
+        }
+
+        updateNvVfPreview();
+        const modal = bootstrap.Modal.getOrCreateInstance(document.getElementById('nvOcModal'));
         modal.show();
     } else if (brand === "AMD") {
         const oc = activeOverclocks.amd || {};
@@ -832,8 +1014,39 @@ window.openOcModal = function(brand, index) {
         document.getElementById('amdRef').value = (oc.ref?.[index] === "0" ? "" : oc.ref?.[index]) || "";
         document.getElementById('amdPl').value = (oc.pl?.[index] === "0" ? "" : oc.pl?.[index]) || "";
         document.getElementById('amdFan').value = (oc.fan?.[index] === "0" ? "" : oc.fan?.[index]) || "";
+        const amdScope = document.getElementById('amdApplyScope');
+        if (amdScope) amdScope.value = 'single';
 
-        const modal = new bootstrap.Modal(document.getElementById('amdOcModal'));
+        const modal = bootstrap.Modal.getOrCreateInstance(document.getElementById('amdOcModal'));
+        modal.show();
+    } else if (brand === "INTEL") {
+        const intelModelEl = document.getElementById('intelModalGpuModel');
+        if (intelModelEl) intelModelEl.textContent = gpuObj.model || 'Intel Arc GPU';
+
+        const unsupportedAlert = document.getElementById('intelOcUnsupportedAlert');
+        const controlsDiv = document.getElementById('intelOcControls');
+        const submitBtn = document.getElementById('intelOcSubmitBtn');
+        const plHintEl = document.getElementById('intelPlRangeHint');
+        const intelProf = activeOverclocks.intel?.profiles?.[String(index)] || {};
+
+        if (gpuObj.oc_supported) {
+            unsupportedAlert.classList.add('d-none');
+            controlsDiv.classList.remove('d-none');
+            submitBtn.classList.remove('d-none');
+            document.getElementById('intelPl').value = intelProf.pl || (gpuObj.power_limit > 0 ? Math.round(gpuObj.power_limit) : "");
+            document.getElementById('intelApplyScope').value = 'single';
+            if (plHintEl) {
+                plHintEl.textContent = (gpuObj.power_min > 0 && gpuObj.power_max > 0)
+                    ? `Card range: ${gpuObj.power_min}–${gpuObj.power_max} W`
+                    : 'sysfs power1_cap';
+            }
+        } else {
+            unsupportedAlert.classList.remove('d-none');
+            controlsDiv.classList.add('d-none');
+            submitBtn.classList.add('d-none');
+        }
+
+        const modal = bootstrap.Modal.getOrCreateInstance(document.getElementById('intelOcModal'));
         modal.show();
     }
 };
@@ -845,8 +1058,8 @@ async function submitOverclock(formElement, modalId) {
     
     formData.forEach((value, key) => {
         if (key === 'index') {
-            payload[key] = parseInt(value);
-        } else if (key === 'brand') {
+            payload[key] = parseInt(value, 10);
+        } else if (key === 'brand' || key === 'apply_scope') {
             payload[key] = value;
         } else {
             payload[key] = value.trim() === '' ? '0' : value.trim();
@@ -965,15 +1178,20 @@ async function loadPresetsList() {
             }
             
             let html = '<div class="list-group list-group-flush border border-secondary-subtle rounded bg-dark-card">';
+            const detailsMap = {};
+            (data.details || []).forEach(item => { detailsMap[item.name] = item; });
             data.presets.forEach(name => {
+                const safeName = escapeHTML(name);
+                const hasOc = detailsMap[name]?.has_oc;
+                const ocBadge = hasOc ? '<span class="badge bg-info-subtle text-info-emphasis ms-2" style="font-size: 0.7rem;">+OC</span>' : '';
                 html += `
                     <div class="list-group-item bg-transparent d-flex justify-content-between align-items-center py-2 px-3">
-                        <span class="fw-semibold text-white small">${name}</span>
+                        <span class="fw-semibold text-white small">${safeName}${ocBadge}</span>
                         <div class="d-flex gap-2">
-                            <button class="btn btn-xs btn-success fw-semibold py-1 px-2 apply-preset-btn" data-preset="${name}">
+                            <button class="btn btn-xs btn-success fw-semibold py-1 px-2 apply-preset-btn" data-preset="${safeName}">
                                 <i class="bi bi-play-circle-fill"></i> Swap
                             </button>
-                            <button class="btn btn-xs btn-outline-danger py-1 px-2 delete-preset-btn" data-preset="${name}">
+                            <button class="btn btn-xs btn-outline-danger py-1 px-2 delete-preset-btn" data-preset="${safeName}">
                                 <i class="bi bi-trash"></i>
                             </button>
                         </div>

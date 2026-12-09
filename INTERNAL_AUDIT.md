@@ -119,6 +119,14 @@ Note that Fleet Manager listens on port 8080, Any device able to reach port 8080
 - **Control Implemented**: Added boundary constraints (`0 <= index < 64`) to the GPU overclock endpoint to prevent attackers or malformed payloads from allocating excessively large memory arrays.
 - **Audit Result**: **SECURE**.
 
+### 2.18. Main Rig CSPRNG PIN, Zero-Shell Execution, and DOM XSS Hardening (v1.1.0)
+- **Control Implemented**:
+  - Replaced `random.randint` PIN generation in `app.py` with `secrets.randbelow(10)` and removed plaintext PIN emission from `/var/log/hiveos-local.log` and startup stdout.
+  - Enforced `SESSION_COOKIE_HTTPONLY = True`, `SESSION_COOKIE_SAMESITE = 'Lax'`, and constant-time `secrets.compare_digest()` checks across both the rig node and Fleet Manager.
+  - Replaced `shell=True` subprocess invocations (`nvidia-smi`, `nvtool`, `ping`, `ip route`, `dmesg`, `git`, `/hive/bin/*`, `/hive/sbin/*`) with argument-array `subprocess.run(..., shell=False)` execution.
+  - Added `escapeHTML()` sanitization in main dashboard `static/js/app.js` and vendored Bootstrap 5 & Icons locally for zero external CDN supply-chain or outage exposure.
+- **Audit Result**: **SECURE**.
+
 ---
 
 ## 3. Threat Modeling & Risk Matrix

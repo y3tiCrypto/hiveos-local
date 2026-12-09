@@ -21,6 +21,8 @@ document.addEventListener('DOMContentLoaded', () => {
     // Bootstrap Instances
     const addRigModal = new bootstrap.Modal(addRigModalEl);
     const minerLogModal = new bootstrap.Modal(minerLogModalEl);
+    const fleetOcModalEl = document.getElementById('fleetOcModal');
+    const fleetOcModal = fleetOcModalEl ? new bootstrap.Modal(fleetOcModalEl) : null;
     const statusToastEl = document.getElementById('statusToast');
     const statusToast = new bootstrap.Toast(statusToastEl);
 
@@ -28,6 +30,37 @@ document.addEventListener('DOMContentLoaded', () => {
     let logPollInterval = null;
     let currentLogRigId = null;
     let csrfToken = null;
+    let fleetRigsById = {};
+
+    function updateFleetNvVfPreview() {
+        const previewEl = document.getElementById('fleetNvVfPreview');
+        if (!previewEl) return;
+        const lockVal = parseInt(document.getElementById('fleetNvCoreLock')?.value || '0', 10) || 0;
+        const offsetVal = parseInt(document.getElementById('fleetNvCoreOffset')?.value || '0', 10) || 0;
+        if (lockVal >= 500 && offsetVal > 0) {
+            const vPt = Math.max(0, lockVal - offsetVal);
+            previewEl.className = 'alert alert-success small py-2 mb-0';
+            previewEl.innerHTML = `<i class="bi bi-lightning-charge-fill me-1"></i> <strong>Undervolt Preview:</strong> Locked at <code>${lockVal} MHz</code> using <code>~${vPt} MHz</code> voltage point (<code>-${offsetVal} MHz</code> undervolt).`;
+        } else if (lockVal >= 500 && offsetVal < 0) {
+            previewEl.className = 'alert alert-warning small py-2 mb-0';
+            previewEl.innerHTML = `<i class="bi bi-exclamation-triangle-fill me-1"></i> Negative offset with a core lock raises voltage (<code>~${lockVal - offsetVal} MHz</code> point). Use a positive offset to undervolt.`;
+        } else if (lockVal >= 500) {
+            previewEl.className = 'alert alert-info small py-2 mb-0';
+            previewEl.innerHTML = `<i class="bi bi-lock-fill me-1"></i> Locked at <code>${lockVal} MHz</code> on stock V/F curve.`;
+        } else if (offsetVal !== 0) {
+            const sign = offsetVal > 0 ? '+' : '';
+            previewEl.className = 'alert alert-secondary small py-2 mb-0';
+            previewEl.innerHTML = `<i class="bi bi-sliders me-1"></i> Offset-Only Mode: <code>${sign}${offsetVal} MHz</code>.`;
+        } else {
+            previewEl.className = 'alert alert-secondary small py-2 mb-0 d-none';
+            previewEl.textContent = '';
+        }
+    }
+
+    ['fleetNvCoreLock', 'fleetNvCoreOffset'].forEach(id => {
+        const el = document.getElementById(id);
+        if (el) el.addEventListener('input', updateFleetNvVfPreview);
+    });
 
     // HTML Escaping Utility to prevent Stored XSS from mock rigs data
     function escapeHTML(str) {
@@ -130,6 +163,8 @@ document.addEventListener('DOMContentLoaded', () => {
 
     function renderRigs(rigs) {
         fleetGridContainer.innerHTML = '';
+        fleetRigsById = {};
+        rigs.forEach(r => { fleetRigsById[r.id] = r; });
 
         if (rigs.length === 0) {
             fleetGridContainer.innerHTML = `
@@ -169,16 +204,22 @@ document.addEventListener('DOMContentLoaded', () => {
                                         <th>Temp/Fan</th>
                                         <th>Power</th>
                                         <th class="text-end">Hashrate</th>
+                                        <th class="text-end">Tune</th>
                                     </tr>
                                 </thead>
                                 <tbody>
                                     ${gpus.map(g => `
                                         <tr>
                                             <td class="fw-semibold text-white">#${escapeHTML(g.index)}</td>
-                                            <td><span class="brand-${escapeHTML(g.brand.toLowerCase())}">${escapeHTML(g.brand)}</span></td>
+                                            <td><span class="brand-${escapeHTML((g.brand || '').toLowerCase())}">${escapeHTML(g.brand)}</span></td>
                                             <td>${escapeHTML(g.temp)}°C / ${escapeHTML(g.fan)}%</td>
                                             <td>${escapeHTML(g.power)}W</td>
-                                            <td class="text-end font-monospace text-primary fw-semibold">${escapeHTML(g.hashrate)} MH/s</td>
+                                            <td class="text-end font-monospace text-primary fw-semibold">${escapeHTML(g.hashrate)} ${escapeHTML(g.hs_unit || 'MH/s')}</td>
+                                            <td class="text-end">
+                                                <button class="btn btn-outline-info btn-sm py-0 px-2 open-fleet-oc-btn" data-rig-id="${escapeHTML(rig.id)}" data-brand="${escapeHTML(g.brand)}" data-gpu-index="${escapeHTML(g.index)}" title="Tune GPU #${escapeHTML(g.index)}">
+                                                    <i class="bi bi-sliders"></i>
+                                                </button>
+                                            </td>
                                         </tr>
                                     `).join('')}
                                 </tbody>
@@ -385,6 +426,147 @@ document.addEventListener('DOMContentLoaded', () => {
 
                 minerLogModal.show();
             });
+        });
+
+        // Remote GPU Overclock modal triggers
+        document.querySelectorAll('.open-fleet-oc-btn').forEach(btn => {
+            btn.addEventListener('click', function() {
+                const rigId = this.dataset.rigId;
+                const brand = (this.dataset.brand || '').toUpperCase();
+                const gpuIndex = parseInt(this.dataset.gpuIndex, 10) || 0;
+                const rig = fleetRigsById[rigId];
+                if (!rig || !rig.stats || !fleetOcModal) return;
+
+                const gpus = rig.stats.gpus || [];
+                const gpuObj = gpus.find(g => (g.brand || '').toUpperCase() === brand && Number(g.index) === gpuIndex) || {};
+                const ocs = rig.stats.overclocks || {};
+
+                document.getElementById('fleetOcRigId').value = rigId;
+                document.getElementById('fleetOcBrand').value = brand;
+                document.getElementById('fleetOcGpuIndex').value = gpuIndex;
+                document.getElementById('fleetOcRigName').textContent = rig.name;
+                document.getElementById('fleetOcGpuMeta').textContent = `${brand} GPU #${gpuIndex} — ${gpuObj.model || 'Unknown Model'}`;
+                document.getElementById('fleetOcApplyScope').value = 'single';
+
+                document.getElementById('fleetOcNvidiaFields').classList.add('d-none');
+                document.getElementById('fleetOcAmdFields').classList.add('d-none');
+                document.getElementById('fleetOcIntelFields').classList.add('d-none');
+
+                if (brand === 'NVIDIA') {
+                    document.getElementById('fleetOcNvidiaFields').classList.remove('d-none');
+                    const prof = ocs.nvidia?.profiles?.[String(gpuIndex)] || {};
+                    const cLock = prof.core_lock ?? (parseInt(ocs.nvidia?.core_lock?.[gpuIndex] || '0', 10) || 0);
+                    const cOff = prof.core_offset ?? (parseInt(ocs.nvidia?.core_offset?.[gpuIndex] || '0', 10) || 0);
+                    const mLock = prof.mem_lock ?? (parseInt(ocs.nvidia?.mem_lock?.[gpuIndex] || '0', 10) || 0);
+                    const mOff = prof.mem_offset ?? (parseInt(ocs.nvidia?.mem_offset?.[gpuIndex] || ocs.nvidia?.mem?.[gpuIndex] || '0', 10) || 0);
+                    const plVal = prof.pl ?? (parseInt(ocs.nvidia?.pl?.[gpuIndex] || '0', 10) || 0);
+                    const fanVal = prof.fan ?? (parseInt(ocs.nvidia?.fan?.[gpuIndex] || '0', 10) || 0);
+
+                    document.getElementById('fleetNvCoreLock').value = cLock === 0 ? '' : cLock;
+                    document.getElementById('fleetNvCoreOffset').value = cOff === 0 ? '' : cOff;
+                    document.getElementById('fleetNvMemLock').value = mLock === 0 ? '' : mLock;
+                    document.getElementById('fleetNvMemOffset').value = mOff === 0 ? '' : mOff;
+                    document.getElementById('fleetNvPl').value = plVal === 0 ? '' : plVal;
+                    document.getElementById('fleetNvFan').value = fanVal === 0 ? '' : fanVal;
+
+                    const plHint = document.getElementById('fleetNvPlHint');
+                    if (plHint) {
+                        plHint.textContent = (gpuObj.power_min > 0 && gpuObj.power_max > 0)
+                            ? `Card: ${gpuObj.power_min}–${gpuObj.power_max} W`
+                            : '0–1000 W';
+                    }
+                    updateFleetNvVfPreview();
+                } else if (brand === 'AMD') {
+                    document.getElementById('fleetOcAmdFields').classList.remove('d-none');
+                    const a = ocs.amd || {};
+                    const pick = arr => (arr?.[gpuIndex] && arr[gpuIndex] !== '0') ? arr[gpuIndex] : '';
+                    document.getElementById('fleetAmdCore').value = pick(a.core);
+                    document.getElementById('fleetAmdVdd').value = pick(a.vdd);
+                    document.getElementById('fleetAmdMem').value = pick(a.mem);
+                    document.getElementById('fleetAmdMvdd').value = pick(a.mvdd);
+                    document.getElementById('fleetAmdVddci').value = pick(a.vddci);
+                    document.getElementById('fleetAmdDpm').value = pick(a.dpm);
+                    document.getElementById('fleetAmdRef').value = pick(a.ref);
+                    document.getElementById('fleetAmdPl').value = pick(a.pl);
+                    document.getElementById('fleetAmdFan').value = pick(a.fan);
+                } else if (brand === 'INTEL') {
+                    document.getElementById('fleetOcIntelFields').classList.remove('d-none');
+                    const prof = ocs.intel?.profiles?.[String(gpuIndex)] || {};
+                    document.getElementById('fleetIntelPl').value = prof.pl || (gpuObj.power_limit > 0 ? Math.round(gpuObj.power_limit) : '');
+                }
+
+                fleetOcModal.show();
+            });
+        });
+    }
+
+    // Submit Remote GPU Overclock form via Fleet Manager proxy
+    const fleetOcForm = document.getElementById('fleetOcForm');
+    if (fleetOcForm) {
+        fleetOcForm.addEventListener('submit', async (e) => {
+            e.preventDefault();
+            const rigId = document.getElementById('fleetOcRigId').value;
+            const brand = document.getElementById('fleetOcBrand').value;
+            const gpuIndex = parseInt(document.getElementById('fleetOcGpuIndex').value, 10) || 0;
+            const applyScope = document.getElementById('fleetOcApplyScope').value;
+            const numOrZero = id => {
+                const v = (document.getElementById(id)?.value || '').trim();
+                return v === '' ? '0' : v;
+            };
+
+            const payload = { brand, index: gpuIndex, apply_scope: applyScope };
+            if (brand === 'NVIDIA') {
+                payload.core_lock = numOrZero('fleetNvCoreLock');
+                payload.core_offset = numOrZero('fleetNvCoreOffset');
+                payload.mem_lock = numOrZero('fleetNvMemLock');
+                payload.mem_offset = numOrZero('fleetNvMemOffset');
+                payload.pl = numOrZero('fleetNvPl');
+                payload.fan = numOrZero('fleetNvFan');
+            } else if (brand === 'AMD') {
+                payload.core = numOrZero('fleetAmdCore');
+                payload.vdd = numOrZero('fleetAmdVdd');
+                payload.mem = numOrZero('fleetAmdMem');
+                payload.mvdd = numOrZero('fleetAmdMvdd');
+                payload.vddci = numOrZero('fleetAmdVddci');
+                payload.dpm = numOrZero('fleetAmdDpm');
+                payload.ref = numOrZero('fleetAmdRef');
+                payload.pl = numOrZero('fleetAmdPl');
+                payload.fan = numOrZero('fleetAmdFan');
+            } else if (brand === 'INTEL') {
+                payload.pl = numOrZero('fleetIntelPl');
+            }
+
+            const btn = document.getElementById('fleetOcSubmitBtn');
+            const origHTML = btn.innerHTML;
+            btn.disabled = true;
+            btn.innerHTML = `<span class="spinner-border spinner-border-sm" role="status" aria-hidden="true"></span> Applying...`;
+
+            try {
+                const res = await fetchWithAuth('/api/fleet/control', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        rig_id: rigId,
+                        endpoint: '/api/overclock',
+                        payload
+                    })
+                });
+                if (!res) return;
+                const data = await res.json();
+                if (res.ok && data.success) {
+                    showToast(data.message || 'Remote overclock applied!', true);
+                    fleetOcModal.hide();
+                    fetchFleet();
+                } else {
+                    showToast(data.message || 'Failed to apply remote overclock.', false);
+                }
+            } catch (err) {
+                console.error(err);
+                showToast('Network error applying remote overclock.', false);
+            } finally {
+                btn.disabled = false;
+                btn.innerHTML = origHTML;
+            }
         });
     }
 

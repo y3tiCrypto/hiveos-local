@@ -81,9 +81,9 @@ def require_auth():
         
     # Enforce Anti-CSRF on modifying requests (POST, DELETE)
     if request.method in ['POST', 'DELETE']:
-        token = request.headers.get('X-CSRF-Token')
-        expected = session.get('csrf_token')
-        if not token or not expected or token != expected:
+        token = request.headers.get('X-CSRF-Token', '')
+        expected = session.get('csrf_token', '')
+        if not token or not expected or not secrets.compare_digest(token, expected):
             logging.warning(f"CSRF Alert: Invalid or missing token from IP {request.remote_addr}")
             return jsonify({"success": False, "message": "CSRF verification failed."}), 403
 
@@ -189,7 +189,7 @@ def api_login():
         return jsonify({"success": False, "message": "Missing PIN"}), 400
         
     user_pin = str(data['pin']).strip()
-    if user_pin == app.config['ACCESS_PIN']:
+    if secrets.compare_digest(user_pin, app.config['ACCESS_PIN']):
         if ip in failed_login_attempts:
             del failed_login_attempts[ip]
             
@@ -340,7 +340,19 @@ def proxy_control_action():
     endpoint = str(data['endpoint']).strip()
     payload = data.get('payload', {})
 
-    if endpoint not in ["/api/miner/control", "/api/system/reboot", "/api/system/shutdown", "/api/overclock", "/api/revert", "/api/hugepages", "/api/autofan", "/api/watchdog"]:
+    allowed_endpoints = [
+        "/api/miner/control",
+        "/api/system/reboot",
+        "/api/system/shutdown",
+        "/api/overclock",
+        "/api/overclock/reset",
+        "/api/overclock/settings",
+        "/api/revert",
+        "/api/hugepages",
+        "/api/autofan",
+        "/api/watchdog",
+    ]
+    if endpoint not in allowed_endpoints:
         return jsonify({"success": False, "message": "Target endpoint operation is restricted."}), 403
 
     rigs = load_rigs()
@@ -350,8 +362,8 @@ def proxy_control_action():
 
     url = f"http://{target_rig['ip']}:{target_rig['port']}"
     try:
-        session = requests.Session()
-        login_res = session.post(f"{url}/api/login", json={"pin": target_rig["pin"]}, timeout=4)
+        req_session = requests.Session()
+        login_res = req_session.post(f"{url}/api/login", json={"pin": target_rig["pin"]}, timeout=5)
         if login_res.status_code == 200:
             login_data = login_res.json()
             if login_data.get("success"):
@@ -360,10 +372,16 @@ def proxy_control_action():
                     "X-CSRF-Token": csrf_token,
                     "Content-Type": "application/json"
                 }
-                fwd_res = session.post(f"{url}{endpoint}", json=payload, headers=headers, timeout=4)
-                if fwd_res.status_code == 200:
-                    return jsonify(fwd_res.json())
-                return jsonify({"success": False, "message": "Proxy call failed."}), fwd_res.status_code
+                req_timeout = 20 if endpoint.startswith("/api/overclock") else 8
+                fwd_res = req_session.post(f"{url}{endpoint}", json=payload, headers=headers, timeout=req_timeout)
+                try:
+                    fwd_json = fwd_res.json()
+                except Exception:
+                    fwd_json = None
+                if fwd_res.status_code == 200 and isinstance(fwd_json, dict):
+                    return jsonify(fwd_json)
+                err_msg = fwd_json.get("message") if isinstance(fwd_json, dict) and fwd_json.get("message") else "Proxy call failed."
+                return jsonify({"success": False, "message": err_msg}), fwd_res.status_code
             return jsonify({"success": False, "message": "Verification rejected on target rig."}), 401
         return jsonify({"success": False, "message": "Authorization request returned error code."}), 401
     except Exception as e:

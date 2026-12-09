@@ -40,6 +40,8 @@ if [ "$1" == "--uninstall" ]; then
     rm -f "/hive-config/dashboard.key"
     rm -f "/hive-config/nvidia-oc.conf.bak"
     rm -f "/hive-config/amd-oc.conf.bak"
+    rm -f "/hive-config/hiveos-local-oc.json"
+    rm -f "/hive-config/hiveos-local-oc.json.bak"
     rm -rf "/hive-config/presets"
   else
     echo "[+] Keeping authorization keys and configurations in place."
