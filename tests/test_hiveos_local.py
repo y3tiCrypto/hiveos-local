@@ -1,6 +1,7 @@
 import json
 import os
 import sys
+import time
 import tempfile
 import unittest
 from unittest.mock import patch, MagicMock
@@ -323,6 +324,87 @@ class HiveOSLocalTestCase(unittest.TestCase):
                 res_bad = self.client.post(ep, headers={"X-CSRF-Token": token}, json={"name": bad_name})
                 self.assertEqual(res_bad.status_code, 400, f"Expected 400 on {ep} for {bad_name}")
 
+    def test_flightsheet_accepts_stratum_plus_and_preserves_unrelated_config(self):
+        token = self._login()
+        with open(rig_app.WALLET_CONF_PATH, "w") as f:
+            f.write("# HiveOS Wallet Comment\n")
+            f.write("CUSTOM_USER_CONFIG='--algo kaspa --cclk 2900'\n")
+            f.write('COIN="OLD"\n')
+        with open(rig_app.RIG_CONF_PATH, "w") as f:
+            f.write("# Rig header\n")
+            f.write('RIG_ID="99999"\n')
+            f.write('MINER="none"\n')
+
+        with patch.object(rig_app, "run_cmd", return_value=("", "", 0)):
+            res = self.client.post(
+                "/api/flightsheet",
+                headers={"X-CSRF-Token": token},
+                json={
+                    "coin": "KAS",
+                    "wallet": "kaspa:qp123456.%WORKER_NAME%",
+                    "pool": "stratum+tcp://kas_eu.pool.example:16110",
+                    "miner": "lolminer",
+                },
+            )
+        self.assertEqual(res.status_code, 200)
+
+        with open(rig_app.WALLET_CONF_PATH, "r") as f:
+            raw_wallet = f.read()
+        self.assertIn("# HiveOS Wallet Comment", raw_wallet)
+        self.assertIn("CUSTOM_USER_CONFIG='--algo kaspa --cclk 2900'", raw_wallet)
+        self.assertIn('COIN="KAS"', raw_wallet)
+        self.assertIn('POOL_URL="stratum+tcp://kas_eu.pool.example:16110"', raw_wallet)
+
+        with open(rig_app.RIG_CONF_PATH, "r") as f:
+            raw_rig = f.read()
+        self.assertIn("# Rig header", raw_rig)
+        self.assertIn('RIG_ID="99999"', raw_rig)
+        self.assertIn('MINER="lolminer"', raw_rig)
+
+    def test_stale_last_stat_ignored(self):
+        with open(rig_app.LAST_STAT_PATH, "w") as f:
+            json.dump({"params": {"miner_stats": {"hs": [100.0], "hs_units": "mhs", "bus_numbers": [1]}}}, f)
+        stale_ts = time.time() - 300
+        os.utime(rig_app.LAST_STAT_PATH, (stale_ts, stale_ts))
+
+        stats = rig_app.get_hive_last_stats()
+        self.assertEqual(stats["by_bus"], {})
+        self.assertEqual(stats["by_index"], [])
+
+    def test_lockout_resets_counter_after_expiry(self):
+        for i in range(4):
+            r = self.client.post("/api/login", json={"pin": "000000"})
+            self.assertEqual(r.status_code, 401)
+        r5 = self.client.post("/api/login", json={"pin": "000000"})
+        self.assertEqual(r5.status_code, 429)
+
+        # Simulate lockout window expiring
+        for rec in rig_app.failed_login_attempts.values():
+            rec["blocked_until"] = time.time() - 1
+
+        # Next failed attempt should be 1/5 (401), NOT an immediate 429
+        r_after = self.client.post("/api/login", json={"pin": "000000"})
+        self.assertEqual(r_after.status_code, 401)
+        self.assertIn("4 attempts remaining", r_after.get_json()["message"])
+
+    def test_watchdog_decimal_validation(self):
+        token = self._login()
+        for bad in ["...", "1.2.3", "-5"]:
+            res = self.client.post(
+                "/api/watchdog",
+                headers={"X-CSRF-Token": token},
+                json={"wd_enabled": "1", "wd_min_hashrate": bad},
+            )
+            self.assertEqual(res.status_code, 400, f"Expected 400 for {bad}")
+
+        with patch.object(rig_app, "run_cmd", return_value=("", "", 0)):
+            res_ok = self.client.post(
+                "/api/watchdog",
+                headers={"X-CSRF-Token": token},
+                json={"wd_enabled": "1", "wd_min_hashrate": "150.5"},
+            )
+        self.assertEqual(res_ok.status_code, 200)
+
     def test_reset_revert_and_boot_settings(self):
         token = self._login()
 
@@ -450,6 +532,37 @@ class FleetManagerTestCase(unittest.TestCase):
             )
         self.assertEqual(res_ok.status_code, 200)
         self.assertEqual(res_ok.get_json()["message"], "Applied via nvtool")
+
+    def test_fleet_ssrf_port_validation_and_unit_conversion(self):
+        res = self.client.post("/api/login", json={"pin": "87654321"})
+        token = res.get_json()["csrf_token"]
+
+        # Non-integer port must return 400, not 500
+        res_port = self.client.post(
+            "/api/rigs",
+            headers={"X-CSRF-Token": token},
+            json={"name": "Rig1", "ip": "192.168.1.50", "port": "notaport", "pin": "123456"},
+        )
+        self.assertEqual(res_port.status_code, 400)
+
+        # Public IPs and cloud metadata IPs must be rejected by SSRF guard by default
+        for blocked_ip in ["8.8.8.8", "169.254.169.254"]:
+            res_ssrf = self.client.post(
+                "/api/rigs",
+                headers={"X-CSRF-Token": token},
+                json={"name": "External", "ip": blocked_ip, "port": 1337, "pin": "123456"},
+            )
+            self.assertEqual(res_ssrf.status_code, 400, f"Expected 400 SSRF block for {blocked_ip}")
+
+        # Private LAN & Tailscale/CGNAT IPs are allowed
+        self.assertTrue(self.fleet_app.is_allowed_rig_host("192.168.1.50")[0])
+        self.assertTrue(self.fleet_app.is_allowed_rig_host("10.0.0.15")[0])
+        self.assertTrue(self.fleet_app.is_allowed_rig_host("100.64.10.5")[0])
+
+        # Hashrate unit normalization
+        self.assertAlmostEqual(self.fleet_app._to_mhs(1.5, "GH/s"), 1500.0)
+        self.assertAlmostEqual(self.fleet_app._to_mhs(500.0, "KH/s"), 0.5)
+        self.assertAlmostEqual(self.fleet_app._to_mhs(125.0, "MH/s"), 125.0)
 
 
 if __name__ == "__main__":

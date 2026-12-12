@@ -3,8 +3,10 @@ import re
 import time
 import json
 import uuid
+import socket
 import logging
 import secrets
+import ipaddress
 import threading
 import requests
 from flask import Flask, jsonify, request, render_template, session
@@ -28,8 +30,80 @@ app.secret_key = secrets.token_hex(32)
 app.config['SESSION_COOKIE_HTTPONLY'] = True
 app.config['SESSION_COOKIE_SAMESITE'] = 'Lax'
 
-# Threading lock for storage operations
+# Threading locks for storage and auth rate-limiting operations
 data_lock = threading.Lock()
+auth_lock = threading.Lock()
+
+# Tailscale / CGNAT range (100.64.0.0/10) commonly used for VPN-connected mining rigs
+CGNAT_NETWORK = ipaddress.ip_network("100.64.0.0/10")
+METADATA_IPS = {
+    ipaddress.ip_address("169.254.169.254"),
+    ipaddress.ip_address("fd00:ec2::254"),
+}
+
+
+def _is_private_or_vpn_ip(ip_obj):
+    if ip_obj in METADATA_IPS:
+        return False
+    if ip_obj.is_private or ip_obj.is_loopback:
+        return True
+    if isinstance(ip_obj, ipaddress.IPv4Address) and ip_obj in CGNAT_NETWORK:
+        return True
+    return False
+
+
+def is_allowed_rig_host(host):
+    """
+    SSRF guard: allows private LAN, loopback, and Tailscale/VPN addresses by default.
+    Always blocks cloud metadata endpoints. Set ALLOW_PUBLIC_RIG_IPS=1 to override.
+    Returns (allowed: bool, reason: str).
+    """
+    allow_public = os.environ.get("ALLOW_PUBLIC_RIG_IPS", "").strip().lower() in ("1", "true", "yes")
+    raw = str(host).strip().strip("[]")
+    if not raw:
+        return False, "Host/IP cannot be empty."
+
+    try:
+        ip_obj = ipaddress.ip_address(raw)
+        if ip_obj in METADATA_IPS:
+            return False, "Cloud metadata addresses are blocked."
+        if allow_public or _is_private_or_vpn_ip(ip_obj):
+            return True, ""
+        return False, "Public IP addresses are blocked by default for SSRF protection. Use a private LAN/VPN IP or set ALLOW_PUBLIC_RIG_IPS=1."
+    except ValueError:
+        pass
+
+    # Hostname: resolve and verify every address is private/VPN unless override enabled
+    try:
+        infos = socket.getaddrinfo(raw, None)
+        resolved_ips = {ipaddress.ip_address(info[4][0].split("%")[0]) for info in infos}
+        if not resolved_ips:
+            return False, "Could not resolve hostname."
+        for ip_obj in resolved_ips:
+            if ip_obj in METADATA_IPS:
+                return False, "Hostname resolves to a blocked metadata address."
+            if not allow_public and not _is_private_or_vpn_ip(ip_obj):
+                return False, "Hostname resolves to a public IP (blocked by default for SSRF protection)."
+        return True, ""
+    except socket.gaierror:
+        return False, "Could not resolve rig hostname."
+
+
+def _to_mhs(value, unit):
+    """Converts standard hashrate units into MH/s for accurate fleet aggregation."""
+    u = str(unit or "MH/s").strip().lower().replace("/s", "")
+    val = float(value or 0.0)
+    if u in ("h", "hs"):
+        return val / 1_000_000.0
+    if u in ("kh", "khs"):
+        return val / 1_000.0
+    if u in ("mh", "mhs"):
+        return val
+    if u in ("gh", "ghs"):
+        return val * 1_000.0
+    if u in ("th", "ths"):
+        return val * 1_000_000.0
+    return val
 
 # Logging config
 logging.basicConfig(
@@ -174,43 +248,56 @@ def fetch_single_rig_status(rig):
 
 @app.route('/api/login', methods=['POST'])
 def api_login():
-    ip = request.remote_addr
+    ip = request.remote_addr or "unknown"
     now = time.time()
-    
-    if ip in failed_login_attempts:
-        record = failed_login_attempts[ip]
-        if record["blocked_until"] > now:
-            remaining = int(record["blocked_until"] - now)
-            logging.warning(f"Blocked login attempt from locked-out IP {ip}. Remaining: {remaining}s")
-            return jsonify({"success": False, "message": f"Too many failed attempts. Try again in {remaining} seconds."}), 429
-            
+
+    with auth_lock:
+        if len(failed_login_attempts) > 1000:
+            expired_ips = [
+                k for k, rec in failed_login_attempts.items()
+                if rec["blocked_until"] > 0 and rec["blocked_until"] <= now
+            ]
+            for k in expired_ips:
+                del failed_login_attempts[k]
+
+        if ip in failed_login_attempts:
+            record = failed_login_attempts[ip]
+            if record["blocked_until"] > now:
+                remaining = int(record["blocked_until"] - now)
+                logging.warning(f"Blocked login attempt from locked-out IP {ip}. Remaining: {remaining}s")
+                return jsonify({"success": False, "message": f"Too many failed attempts. Try again in {remaining} seconds."}), 429
+            elif record["blocked_until"] > 0:
+                record["count"] = 0
+                record["blocked_until"] = 0.0
+
     data = request.get_json()
     if not data or 'pin' not in data:
         return jsonify({"success": False, "message": "Missing PIN"}), 400
-        
+
     user_pin = str(data['pin']).strip()
     if secrets.compare_digest(user_pin, app.config['ACCESS_PIN']):
-        if ip in failed_login_attempts:
-            del failed_login_attempts[ip]
-            
+        with auth_lock:
+            failed_login_attempts.pop(ip, None)
+
         session['authenticated'] = True
         csrf_token = secrets.token_hex(16)
         session['csrf_token'] = csrf_token
-        
+
         logging.info(f"Authorized Fleet Manager login request from IP: {ip}")
         return jsonify({"success": True, "message": "Authenticated successfully!", "csrf_token": csrf_token})
-        
-    if ip not in failed_login_attempts:
-        failed_login_attempts[ip] = {"count": 1, "blocked_until": 0.0}
-    else:
-        failed_login_attempts[ip]["count"] += 1
-        
-    record = failed_login_attempts[ip]
-    if record["count"] >= 5:
-        record["blocked_until"] = now + 900
-        logging.warning(f"IP {ip} locked out of Fleet Manager for 15 minutes after 5 failures.")
-        return jsonify({"success": False, "message": "Too many failed attempts. Access blocked for 15 minutes."}), 429
-        
+
+    with auth_lock:
+        if ip not in failed_login_attempts:
+            failed_login_attempts[ip] = {"count": 1, "blocked_until": 0.0}
+        else:
+            failed_login_attempts[ip]["count"] += 1
+
+        record = failed_login_attempts[ip]
+        if record["count"] >= 5:
+            record["blocked_until"] = now + 900.0
+            logging.warning(f"IP {ip} locked out of Fleet Manager for 15 minutes after 5 failures.")
+            return jsonify({"success": False, "message": "Too many failed attempts. Access blocked for 15 minutes."}), 429
+
     return jsonify({"success": False, "message": "Invalid Access PIN. Try again."}), 401
 
 @app.route('/api/rigs', methods=['GET', 'POST'])
@@ -231,17 +318,24 @@ def manage_rigs():
 
     name = str(data['name']).strip()
     ip = str(data['ip']).strip()
-    port = int(data.get('port', 1337))
+    try:
+        port = int(data.get('port', 1337))
+    except (ValueError, TypeError):
+        return jsonify({"success": False, "message": "Port must be a valid integer."}), 400
     pin = str(data['pin']).strip()
 
     if not re.match(r'^[A-Za-z0-9_\-\s]+$', name):
         return jsonify({"success": False, "message": "Invalid rig name. Use alphanumeric characters only."}), 400
-    if not re.match(r'^[a-zA-Z0-9\.\-\:]+$', ip):
+    if not re.match(r'^[a-zA-Z0-9\.\-\:\[\]]+$', ip):
         return jsonify({"success": False, "message": "Invalid Host/IP format."}), 400
     if not (1 <= port <= 65535):
         return jsonify({"success": False, "message": "Invalid Port index."}), 400
     if not (len(pin) == 6 and pin.isdigit()):
         return jsonify({"success": False, "message": "Access PIN must be a 6-digit number."}), 400
+
+    host_allowed, host_err = is_allowed_rig_host(ip)
+    if not host_allowed:
+        return jsonify({"success": False, "message": host_err}), 400
 
     connected, test_stats = test_rig_connection(ip, port, pin)
     if not connected:
@@ -309,7 +403,7 @@ def get_fleet_stats():
             stats = r["stats"]
             gpus = stats.get("gpus", [])
             for g in gpus:
-                total_hashrate += g.get("hashrate", 0.0)
+                total_hashrate += _to_mhs(g.get("hashrate", 0.0), g.get("hs_unit", "MH/s"))
                 total_power += g.get("power", 0.0)
                 temp_sum += g.get("temp", 0)
                 gpu_count += 1

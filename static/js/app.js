@@ -3,6 +3,29 @@ let activeOverclocks = {};
 let latestGpus = [];
 let csrfToken = '';
 let tuningLoaded = false;
+let isAuthenticated = false;
+let statsInterval = null;
+let updateInterval = null;
+
+function startAuthenticatedPolling() {
+    if (!statsInterval) {
+        statsInterval = setInterval(fetchStats, 5000);
+    }
+    if (!updateInterval) {
+        updateInterval = setInterval(checkUpdate, 600000);
+    }
+}
+
+function stopAuthenticatedPolling() {
+    if (statsInterval) {
+        clearInterval(statsInterval);
+        statsInterval = null;
+    }
+    if (updateInterval) {
+        clearInterval(updateInterval);
+        updateInterval = null;
+    }
+}
 
 // HTML Escaping Utility to prevent XSS from host/miner telemetry
 function escapeHTML(str) {
@@ -101,6 +124,7 @@ document.addEventListener('DOMContentLoaded', function() {
             
             if (response.ok && data.success) {
                 csrfToken = data.csrf_token;
+                isAuthenticated = true;
                 loginOverlay.classList.add('d-none');
                 loginOverlay.classList.remove('d-flex');
                 loginError.classList.add('d-none');
@@ -108,8 +132,11 @@ document.addEventListener('DOMContentLoaded', function() {
                 const resetClocksBtn = document.getElementById('emergencyResetClocksBtn');
                 if (resetClocksBtn) resetClocksBtn.classList.remove('d-none');
                 showToast("Authorized successfully!", true);
+                tuningLoaded = true;
                 loadTuningSettings();
                 fetchStats();
+                checkUpdate();
+                startAuthenticatedPolling();
             } else {
                 loginError.classList.remove('d-none');
                 document.getElementById('loginPin').value = '';
@@ -232,11 +259,8 @@ document.addEventListener('DOMContentLoaded', function() {
     });
     document.getElementById('minerRestartBtn').addEventListener('click', () => sendMinerControl('restart', 'minerRestartBtn'));
 
-    // 4. Poll for GPU Stats and Rig Config
-    fetchStats(); // Initial load
-    checkUpdate(); // Initial check for dashboard updates on GitHub
-    const statsInterval = setInterval(fetchStats, 5000); // Poll every 5s
-    const updateInterval = setInterval(checkUpdate, 600000); // Check updates every 10m
+    // 4. Initial session check (starts background polling only once authenticated)
+    fetchStats();
 
     // Manual Refresh button
     const refreshBtn = document.getElementById('refreshStatsBtn');
@@ -311,6 +335,15 @@ document.addEventListener('DOMContentLoaded', function() {
 
     // Apply update trigger
     const applyUpdateBtn = document.getElementById('applyUpdateBtn');
+    const updatePinInput = document.getElementById('updateVerificationPin');
+    if (updatePinInput) {
+        updatePinInput.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter') {
+                e.preventDefault();
+                applyUpdateBtn.click();
+            }
+        });
+    }
     applyUpdateBtn.addEventListener('click', async function() {
         const pinInput = document.getElementById('updateVerificationPin');
         const pin = pinInput.value.trim();
@@ -706,8 +739,11 @@ async function fetchStats() {
     try {
         const response = await fetch('/api/stats');
         
-        // Handle 401 Unauthorized status
+        // Handle 401 Unauthorized status (pause background polling until logged in)
         if (response.status === 401) {
+            isAuthenticated = false;
+            tuningLoaded = false;
+            stopAuthenticatedPolling();
             const overlay = document.getElementById('loginOverlay');
             overlay.classList.remove('d-none');
             overlay.classList.add('d-flex');
@@ -725,7 +761,12 @@ async function fetchStats() {
             csrfToken = data.csrf_token;
         }
 
-        // Hide login if active and ensure action buttons + tuning configs load once
+        // Hide login if active and ensure action buttons, polling, and tuning configs load once
+        if (!isAuthenticated) {
+            isAuthenticated = true;
+            startAuthenticatedPolling();
+            checkUpdate();
+        }
         const overlay = document.getElementById('loginOverlay');
         if (!overlay.classList.contains('d-none')) {
             overlay.classList.add('d-none');

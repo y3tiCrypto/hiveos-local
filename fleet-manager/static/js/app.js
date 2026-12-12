@@ -28,9 +28,23 @@ document.addEventListener('DOMContentLoaded', () => {
 
     // Global variables
     let logPollInterval = null;
+    let fleetPollInterval = null;
     let currentLogRigId = null;
     let csrfToken = null;
     let fleetRigsById = {};
+
+    function startFleetPolling() {
+        if (!fleetPollInterval) {
+            fleetPollInterval = setInterval(fetchFleet, 15000);
+        }
+    }
+
+    function stopFleetPolling() {
+        if (fleetPollInterval) {
+            clearInterval(fleetPollInterval);
+            fleetPollInterval = null;
+        }
+    }
 
     function updateFleetNvVfPreview() {
         const previewEl = document.getElementById('fleetNvVfPreview');
@@ -85,6 +99,7 @@ document.addEventListener('DOMContentLoaded', () => {
         try {
             const res = await fetch(url, options);
             if (res.status === 401) {
+                stopFleetPolling();
                 document.getElementById('loginOverlay').classList.remove('d-none');
                 document.getElementById('loginOverlay').classList.add('d-flex');
                 return null;
@@ -109,6 +124,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 document.getElementById('loginOverlay').classList.add('d-none');
                 document.getElementById('loginOverlay').classList.remove('d-flex');
                 fetchFleet();
+                startFleetPolling();
             }
         } catch (e) {
             console.error("Auth initialization failed:", e);
@@ -679,6 +695,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 document.getElementById('loginOverlay').classList.remove('d-flex');
                 document.getElementById('loginPin').value = '';
                 fetchFleet();
+                startFleetPolling();
             } else {
                 document.getElementById('loginError').textContent = data.message || "Invalid Access PIN.";
                 document.getElementById('loginError').classList.remove('d-none');

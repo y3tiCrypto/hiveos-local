@@ -32,14 +32,16 @@ PRESETS_DIR = os.path.join(HIVE_CONFIG_DIR, "presets")
 LAST_STAT_PATH = "/run/hive/last_stat.json"
 
 # Local Dashboard Release Version
-VERSION = "1.1.1"
+VERSION = "1.1.2"
+LAST_STAT_MAX_AGE_SEC = 120
 
 # Verify environments
 IS_LINUX = platform.system() == "Linux"
 HAS_HIVEOS = IS_LINUX and os.path.exists(HIVE_CONFIG_DIR)
 
-# Thread safety lock for files access
+# Thread safety locks for config files and auth rate-limiting
 config_lock = threading.Lock()
+auth_lock = threading.Lock()
 
 # IP failed logins tracker for rate-limiting
 failed_login_attempts = {}
@@ -226,6 +228,56 @@ def parse_shell_config(filepath):
     return config
 
 
+# Non-destructive in-place key updater for shell-like config files (preserves comments & unrelated keys)
+def update_shell_config_keys(filepath, updates, remove_keys=None):
+    base_dir = os.path.normpath(os.path.realpath(HIVE_CONFIG_DIR))
+    fullpath = os.path.normpath(os.path.realpath(filepath))
+    if not fullpath.startswith(base_dir + os.sep):
+        logging.error("Security Alert: Blocked unauthorized config file update attempt.")
+        return False
+
+    remove_set = set(remove_keys or [])
+    remaining = {k: str(v) for k, v in updates.items()}
+
+    with config_lock:
+        try:
+            existing_lines = []
+            if os.path.exists(fullpath):
+                with open(fullpath, 'r') as f:
+                    existing_lines = f.readlines()
+
+            new_lines = []
+            for line in existing_lines:
+                stripped = line.strip()
+                if not stripped or stripped.startswith('#'):
+                    new_lines.append(line)
+                    continue
+                match = re.match(r'^([A-Za-z0-9_]+)\s*=\s*(.*)$', stripped)
+                if match:
+                    key = match.group(1)
+                    if key in remove_set and key not in remaining:
+                        continue
+                    if key in remaining:
+                        safe_val = remaining.pop(key).replace('"', '\\"')
+                        new_lines.append(f'{key}="{safe_val}"\n')
+                        continue
+                new_lines.append(line)
+
+            # Append any newly introduced keys at the end
+            if new_lines and not new_lines[-1].endswith('\n'):
+                new_lines[-1] += '\n'
+            for k, v in remaining.items():
+                safe_val = v.replace('"', '\\"')
+                new_lines.append(f'{k}="{safe_val}"\n')
+
+            with open(fullpath, 'w') as f:
+                f.writelines(new_lines)
+            return True
+        except Exception as e:
+            logging.error(f"Error updating config file {fullpath}: {e}")
+            return False
+
+
 # Write shell-like config files with locking
 def write_shell_config(filepath, config):
     base_dir = os.path.normpath(os.path.realpath(HIVE_CONFIG_DIR))
@@ -238,7 +290,8 @@ def write_shell_config(filepath, config):
         try:
             with open(fullpath, 'w') as f:
                 for k, v in config.items():
-                    f.write(f'{k}="{v}"\n')
+                    safe_val = str(v).replace('"', '\\"')
+                    f.write(f'{k}="{safe_val}"\n')
             return True
         except Exception as e:
             logging.error(f"Error writing config file {fullpath}: {e}")
@@ -746,6 +799,10 @@ def get_hive_last_stats():
         return result
 
     try:
+        # Ignore stale last_stat.json snapshots (e.g., when miner is stopped)
+        if (time.time() - os.path.getmtime(LAST_STAT_PATH)) > LAST_STAT_MAX_AGE_SEC:
+            return result
+
         with open(LAST_STAT_PATH, 'r') as f:
             raw = json.load(f)
         if not isinstance(raw, dict):
@@ -1176,16 +1233,29 @@ def require_auth():
 
 @app.route('/api/login', methods=['POST'])
 def api_login():
-    ip = request.remote_addr
+    ip = request.remote_addr or "unknown"
     now = time.time()
 
-    # Check if currently locked out
-    if ip in failed_login_attempts:
-        record = failed_login_attempts[ip]
-        if record["blocked_until"] > now:
-            remaining = int(record["blocked_until"] - now)
-            logging.warning(f"Blocked login attempt from locked-out IP {ip}. Remaining lockout: {remaining}s")
-            return jsonify({"success": False, "message": f"Too many failed attempts. Try again in {remaining} seconds."}), 429
+    # Thread-safe lockout check with automatic counter reset after lockout expiry
+    with auth_lock:
+        if len(failed_login_attempts) > 1000:
+            expired_ips = [
+                k for k, rec in failed_login_attempts.items()
+                if rec["blocked_until"] > 0 and rec["blocked_until"] <= now
+            ]
+            for k in expired_ips:
+                del failed_login_attempts[k]
+
+        if ip in failed_login_attempts:
+            record = failed_login_attempts[ip]
+            if record["blocked_until"] > now:
+                remaining = int(record["blocked_until"] - now)
+                logging.warning(f"Blocked login attempt from locked-out IP {ip}. Remaining lockout: {remaining}s")
+                return jsonify({"success": False, "message": f"Too many failed attempts. Try again in {remaining} seconds."}), 429
+            elif record["blocked_until"] > 0:
+                # Lockout window expired — reset counter so user gets a fresh 5-attempt window
+                record["count"] = 0
+                record["blocked_until"] = 0.0
 
     data = request.get_json()
     if not data or 'pin' not in data:
@@ -1193,9 +1263,8 @@ def api_login():
 
     user_pin = str(data['pin']).strip()
     if secrets.compare_digest(user_pin, app.config['ACCESS_PIN']):
-        # Reset failure record
-        if ip in failed_login_attempts:
-            del failed_login_attempts[ip]
+        with auth_lock:
+            failed_login_attempts.pop(ip, None)
 
         session['authenticated'] = True
         csrf_token = secrets.token_hex(16)
@@ -1204,20 +1273,22 @@ def api_login():
         logging.info(f"Authorized login request from IP: {ip}")
         return jsonify({"success": True, "message": "Authenticated successfully!", "csrf_token": csrf_token})
 
-    # Log failure and increment counters
-    if ip not in failed_login_attempts:
-        failed_login_attempts[ip] = {"count": 1, "blocked_until": 0.0}
-    else:
-        failed_login_attempts[ip]["count"] += 1
+    # Log failure and increment counters safely under lock
+    with auth_lock:
+        if ip not in failed_login_attempts:
+            failed_login_attempts[ip] = {"count": 1, "blocked_until": 0.0}
+        else:
+            failed_login_attempts[ip]["count"] += 1
 
-    record = failed_login_attempts[ip]
-    if record["count"] >= 5:
-        record["blocked_until"] = now + 900.0  # 15 minutes lockout
-        logging.warning(f"IP {ip} locked out for 15 minutes due to 5 failed attempts")
-        return jsonify({"success": False, "message": "Too many failed attempts. Locked out for 15 minutes."}), 429
+        record = failed_login_attempts[ip]
+        attempts = record["count"]
+        if attempts >= 5:
+            record["blocked_until"] = now + 900.0  # 15 minutes lockout
+            logging.warning(f"IP {ip} locked out for 15 minutes due to 5 failed attempts")
+            return jsonify({"success": False, "message": "Too many failed attempts. Locked out for 15 minutes."}), 429
 
-    logging.warning(f"Invalid access PIN attempt {record['count']}/5 from IP: {ip}")
-    return jsonify({"success": False, "message": f"Invalid PIN. {5 - record['count']} attempts remaining."}), 401
+    logging.warning(f"Invalid access PIN attempt {attempts}/5 from IP: {ip}")
+    return jsonify({"success": False, "message": f"Invalid PIN. {5 - attempts} attempts remaining."}), 401
 
 
 def _resolve_target_indices(brand, gpu_index, apply_scope):
@@ -1360,15 +1431,17 @@ def save_overclock():
             if not ok:
                 apply_failures.append(f"GPU #{idx}: {detail}")
 
-        # Remove legacy keys if migrating and write native HiveOS nvidia-oc.conf keys
-        config.pop("CORE", None)
-        config.pop("PL", None)
-        config["CLOCK"] = " ".join(clock_arr)
-        config["MEM"] = " ".join(mem_arr)
-        config["PLIMIT"] = " ".join(pl_arr)
-        config["FAN"] = " ".join(fan_arr)
-
-        write_shell_config(filepath, config)
+        # Update native HiveOS nvidia-oc.conf keys non-destructively (removing legacy aliases)
+        update_shell_config_keys(
+            filepath,
+            {
+                "CLOCK": " ".join(clock_arr),
+                "MEM": " ".join(mem_arr),
+                "PLIMIT": " ".join(pl_arr),
+                "FAN": " ".join(fan_arr),
+            },
+            remove_keys=["CORE", "PL"]
+        )
         save_local_oc_store(local_store)
 
         logging.info(
@@ -1420,13 +1493,12 @@ def save_overclock():
                     arr[idx] = val_str
             parsed_fields[native_key] = arr
 
-        # Clean legacy aliases and write native HiveOS amd-oc.conf keys
-        for legacy_only in ("CORE", "MEM", "VDD", "DPM"):
-            config.pop(legacy_only, None)
-        for native_key, arr in parsed_fields.items():
-            config[native_key] = " ".join(arr)
-
-        write_shell_config(filepath, config)
+        # Update native HiveOS amd-oc.conf keys non-destructively (cleaning legacy aliases)
+        update_shell_config_keys(
+            filepath,
+            {native_key: " ".join(arr) for native_key, arr in parsed_fields.items()},
+            remove_keys=["CORE", "MEM", "VDD", "DPM"]
+        )
         logging.info(f"AMD GPU(s) {target_indices} parameters updated.")
 
         stdout, stderr, code = run_cmd(["sudo", "/hive/sbin/amd-oc"], timeout=20)
@@ -1632,14 +1704,10 @@ def handle_watchdog():
 
     if enabled not in ["0", "1"]:
         return jsonify({"success": False, "message": "wd_enabled must be 0 or 1."}), 400
-    if not re.match(r'^[0-9\.]+$', min_hashrate):
-        return jsonify({"success": False, "message": "Min hashrate must be a valid number."}), 400
+    if not re.match(r'^\d+(?:\.\d+)?$', min_hashrate):
+        return jsonify({"success": False, "message": "Min hashrate must be a valid non-negative number."}), 400
 
-    rig_conf = parse_shell_config(RIG_CONF_PATH)
-    rig_conf["WD_ENABLED"] = enabled
-    rig_conf["WD_MIN_HASHRATE"] = min_hashrate
-
-    if write_shell_config(RIG_CONF_PATH, rig_conf):
+    if update_shell_config_keys(RIG_CONF_PATH, {"WD_ENABLED": enabled, "WD_MIN_HASHRATE": min_hashrate}):
         logging.info(f"Watchdog settings updated by IP: {request.remote_addr} (Enabled={enabled}, Min={min_hashrate})")
         run_cmd(["sudo", "/hive/bin/wd", "restart"], timeout=15)
         return jsonify({"success": True, "message": "Watchdog settings saved and daemon restarted!"})
@@ -1856,9 +1924,7 @@ def apply_preset():
         if os.path.exists(preset_rig):
             p_rig = parse_shell_config(preset_rig)
             if "MINER" in p_rig:
-                rig_conf = parse_shell_config(RIG_CONF_PATH)
-                rig_conf["MINER"] = p_rig["MINER"]
-                write_shell_config(RIG_CONF_PATH, rig_conf)
+                update_shell_config_keys(RIG_CONF_PATH, {"MINER": p_rig["MINER"]})
 
         if restored_local_oc:
             apply_saved_local_oc_profiles()
@@ -1999,9 +2065,11 @@ def handle_flightsheet():
 
     if not re.match(r'^[A-Za-z0-9_\-\s]+$', coin):
         return jsonify({"success": False, "message": "Invalid Coin parameter. Use alphanumeric characters only."}), 400
-    if not re.match(r'^[A-Za-z0-9_\-\s\.\/\@]+$', wallet):
+    # Allow colons (kaspa:, nexa:) and % templates (%WAL%.%WORKER_NAME%) while blocking quotes & shell metachars
+    if not re.match(r'^[A-Za-z0-9_\-\s\.\/\@\:\%]+$', wallet):
         return jsonify({"success": False, "message": "Invalid Wallet format."}), 400
-    if not re.match(r'^[a-zA-Z0-9\.\-\:\/]+$', pool):
+    # Allow '+' and '_' for stratum+tcp:// and stratum+ssl:// pool URLs
+    if not re.match(r'^[A-Za-z0-9\.\-\:\+\_\/]+$', pool):
         return jsonify({"success": False, "message": "Invalid Pool URL format."}), 400
 
     whitelisted_miners = [
@@ -2021,16 +2089,11 @@ def handle_flightsheet():
     except Exception as e:
         logging.error(f"Backup configurations failed: {e}")
 
-    wallet_conf = parse_shell_config(WALLET_CONF_PATH)
-    wallet_conf["COIN"] = coin
-    wallet_conf["WAL"] = wallet
-    wallet_conf["POOL_URL"] = pool
-    if not write_shell_config(WALLET_CONF_PATH, wallet_conf):
+    # Update keys non-destructively so unrelated HiveOS keys/comments remain intact
+    if not update_shell_config_keys(WALLET_CONF_PATH, {"COIN": coin, "WAL": wallet, "POOL_URL": pool}):
         return jsonify({"success": False, "message": "Failed to write wallet.conf"}), 500
 
-    rig_conf = parse_shell_config(RIG_CONF_PATH)
-    rig_conf["MINER"] = miner
-    if not write_shell_config(RIG_CONF_PATH, rig_conf):
+    if not update_shell_config_keys(RIG_CONF_PATH, {"MINER": miner}):
         return jsonify({"success": False, "message": "Failed to write rig.conf"}), 500
 
     logging.info(f"Emergency Local Flight Sheet updated by IP: {request.remote_addr} (Coin={coin}, Miner={miner})")

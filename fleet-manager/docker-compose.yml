@@ -1,11 +1,18 @@
-version: '3.8'
-
 services:
   fleet-manager:
     build: .
     container_name: hiveos-fleet-manager
     ports:
+      # Tip: bind to "127.0.0.1:8080:8080" or your VPN IP if exposing via reverse proxy
       - "8080:8080"
     volumes:
-      - ./data:/app/data
+      # Named volume inherits container's non-root miner:miner (UID 10001) ownership cleanly.
+      # If switching to a host bind mount (./data:/app/data), run: sudo chown -R 10001:10001 ./data
+      - fleet_data:/app/data
+    environment:
+      # Set to "1" only if you intentionally monitor rigs over public IPs
+      - ALLOW_PUBLIC_RIG_IPS=0
     restart: always
+
+volumes:
+  fleet_data:
