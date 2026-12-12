@@ -290,12 +290,13 @@ class HiveOSLocalTestCase(unittest.TestCase):
             json={"name": "RTX50 Kaspa", "include_oc": True},
         )
         self.assertEqual(res_save.status_code, 200)
+        self.assertEqual(res_save.get_json()["preset_name"], "RTX50_Kaspa")
 
         res_list = self.client.get("/api/presets")
         details = res_list.get_json()["details"]
-        self.assertEqual(details, [{"name": "RTX50 Kaspa", "has_oc": True}])
+        self.assertEqual(details, [{"name": "RTX50_Kaspa", "has_oc": True}])
 
-        # Clear active local OC, then swap preset back
+        # Clear active local OC, then swap preset back (supports both original label and sanitized name)
         rig_app.save_local_oc_store({"auto_apply_on_boot": False, "nvidia": {}, "intel": {}})
         with patch.object(rig_app, "find_nvtool", return_value="/hive/sbin/nvtool"), \
              patch.object(rig_app, "run_cmd", return_value=("", "", 0)):
@@ -308,6 +309,19 @@ class HiveOSLocalTestCase(unittest.TestCase):
         restored = rig_app.load_local_oc_store()
         self.assertEqual(restored["nvidia"]["0"]["core_lock"], 2900)
         self.assertEqual(restored["nvidia"]["0"]["core_offset"], 600)
+
+        # Verify delete preset works and path traversal attempts are rejected
+        res_del = self.client.post(
+            "/api/presets/delete",
+            headers={"X-CSRF-Token": token},
+            json={"name": "RTX50_Kaspa"},
+        )
+        self.assertEqual(res_del.status_code, 200)
+
+        for bad_name in ["../etc", "../../rig.conf", "/etc/passwd", "..\\..\\windows"]:
+            for ep in ["/api/presets/save", "/api/presets/apply", "/api/presets/delete"]:
+                res_bad = self.client.post(ep, headers={"X-CSRF-Token": token}, json={"name": bad_name})
+                self.assertEqual(res_bad.status_code, 400, f"Expected 400 on {ep} for {bad_name}")
 
     def test_reset_revert_and_boot_settings(self):
         token = self._login()

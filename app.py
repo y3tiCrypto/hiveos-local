@@ -11,6 +11,7 @@ import secrets
 import time
 import urllib.request
 from flask import Flask, jsonify, request, render_template, session
+from werkzeug.utils import secure_filename
 
 app = Flask(__name__)
 # Cryptographically secure session key and hardened cookie defaults
@@ -31,7 +32,7 @@ PRESETS_DIR = os.path.join(HIVE_CONFIG_DIR, "presets")
 LAST_STAT_PATH = "/run/hive/last_stat.json"
 
 # Local Dashboard Release Version
-VERSION = "1.1.0"
+VERSION = "1.1.1"
 
 # Verify environments
 IS_LINUX = platform.system() == "Linux"
@@ -127,13 +128,6 @@ def get_local_ip():
     return ip
 
 
-def _is_path_within(filepath, base_dir):
-    """Enforces strict path prefix containment validation."""
-    filepath_abs = os.path.abspath(filepath)
-    base_abs = os.path.abspath(base_dir)
-    return filepath_abs.startswith(base_abs + os.sep) or filepath_abs == base_abs
-
-
 # Load or generate access authentication PIN using CSPRNG
 def load_or_generate_pin():
     with config_lock:
@@ -205,16 +199,17 @@ def find_nvtool():
 def parse_shell_config(filepath):
     config = {}
 
-    if not _is_path_within(filepath, HIVE_CONFIG_DIR):
-        logging.error(f"Security Alert: Blocked unauthorized config file parse attempt: {filepath}")
+    base_dir = os.path.normpath(os.path.realpath(HIVE_CONFIG_DIR))
+    fullpath = os.path.normpath(os.path.realpath(filepath))
+    if not fullpath.startswith(base_dir + os.sep):
+        logging.error("Security Alert: Blocked unauthorized config file parse attempt.")
         return config
 
-    filepath_abs = os.path.abspath(filepath)
     with config_lock:
-        if not os.path.exists(filepath_abs):
+        if not os.path.exists(fullpath):
             return config
         try:
-            with open(filepath_abs, 'r') as f:
+            with open(fullpath, 'r') as f:
                 for line in f:
                     line = line.strip()
                     if not line or line.startswith('#'):
@@ -227,25 +222,26 @@ def parse_shell_config(filepath):
                             val = val[1:-1]
                         config[key] = val
         except Exception as e:
-            logging.error(f"Error parsing config file {filepath_abs}: {e}")
+            logging.error(f"Error parsing config file {fullpath}: {e}")
     return config
 
 
 # Write shell-like config files with locking
 def write_shell_config(filepath, config):
-    if not _is_path_within(filepath, HIVE_CONFIG_DIR):
-        logging.error(f"Security Alert: Blocked unauthorized config file write attempt: {filepath}")
+    base_dir = os.path.normpath(os.path.realpath(HIVE_CONFIG_DIR))
+    fullpath = os.path.normpath(os.path.realpath(filepath))
+    if not fullpath.startswith(base_dir + os.sep):
+        logging.error("Security Alert: Blocked unauthorized config file write attempt.")
         return False
 
-    filepath_abs = os.path.abspath(filepath)
     with config_lock:
         try:
-            with open(filepath_abs, 'w') as f:
+            with open(fullpath, 'w') as f:
                 for k, v in config.items():
                     f.write(f'{k}="{v}"\n')
             return True
         except Exception as e:
-            logging.error(f"Error writing config file {filepath_abs}: {e}")
+            logging.error(f"Error writing config file {fullpath}: {e}")
             return False
 
 
@@ -256,15 +252,16 @@ def load_local_oc_store():
         "nvidia": {},
         "intel": {}
     }
-    if not _is_path_within(LOCAL_OC_JSON, HIVE_CONFIG_DIR):
+    base_dir = os.path.normpath(os.path.realpath(HIVE_CONFIG_DIR))
+    fullpath = os.path.normpath(os.path.realpath(LOCAL_OC_JSON))
+    if not fullpath.startswith(base_dir + os.sep):
         return default_store
 
-    filepath_abs = os.path.abspath(LOCAL_OC_JSON)
     with config_lock:
-        if not os.path.exists(filepath_abs):
+        if not os.path.exists(fullpath):
             return default_store
         try:
-            with open(filepath_abs, 'r') as f:
+            with open(fullpath, 'r') as f:
                 data = json.load(f)
             if not isinstance(data, dict):
                 return default_store
@@ -279,17 +276,18 @@ def load_local_oc_store():
 
 
 def save_local_oc_store(store):
-    if not _is_path_within(LOCAL_OC_JSON, HIVE_CONFIG_DIR):
+    base_dir = os.path.normpath(os.path.realpath(HIVE_CONFIG_DIR))
+    fullpath = os.path.normpath(os.path.realpath(LOCAL_OC_JSON))
+    if not fullpath.startswith(base_dir + os.sep):
         logging.error("Security Alert: Blocked unauthorized write attempt to local OC store.")
         return False
 
-    filepath_abs = os.path.abspath(LOCAL_OC_JSON)
     with config_lock:
         try:
-            with open(filepath_abs, 'w') as f:
+            with open(fullpath, 'w') as f:
                 json.dump(store, f, indent=2)
             try:
-                os.chmod(filepath_abs, 0o600)
+                os.chmod(fullpath, 0o600)
             except Exception:
                 pass
             return True
@@ -1580,23 +1578,24 @@ def get_miner_log():
     if not miner or miner == "none":
         return jsonify({"success": False, "message": "No active miner is configured on this rig."}), 404
 
-    if not re.match(r'^[a-z0-9_\-]+$', miner):
+    safe_miner = secure_filename(miner)
+    if not safe_miner or not re.match(r'^[a-z0-9_\-]+$', safe_miner):
         return jsonify({"success": False, "message": "Invalid active miner identifier."}), 400
 
+    allowed_base = os.path.normpath(os.path.realpath("/var/log/miner"))
     log_candidates = [
-        f"/var/log/miner/{miner}/{miner}.log",
-        f"/var/log/miner/{miner}/lastrun_noappend.log",
-        f"/var/log/miner/{miner}/lastrun.log",
+        os.path.join(allowed_base, safe_miner, f"{safe_miner}.log"),
+        os.path.join(allowed_base, safe_miner, "lastrun_noappend.log"),
+        os.path.join(allowed_base, safe_miner, "lastrun.log"),
     ]
 
     log_content = ""
     found_path = None
-    allowed_base = os.path.abspath("/var/log/miner")
     for p in log_candidates:
-        p_abs = os.path.abspath(p)
-        if p_abs.startswith(allowed_base + os.sep):
-            if os.path.exists(p_abs):
-                found_path = p_abs
+        p_norm = os.path.normpath(os.path.realpath(p))
+        if p_norm.startswith(allowed_base + os.sep):
+            if os.path.exists(p_norm):
+                found_path = p_norm
                 break
 
     if found_path:
@@ -1736,15 +1735,20 @@ def save_preset():
     if not data or 'name' not in data:
         return jsonify({"success": False, "message": "Missing preset name"}), 400
 
-    name = str(data['name']).strip()
+    raw_name = str(data['name']).strip()
     include_oc = bool(data.get('include_oc', True))
-    if not re.match(r'^[A-Za-z0-9_\-\s]+$', name):
+    if not re.match(r'^[A-Za-z0-9_\-\s]+$', raw_name):
         return jsonify({"success": False, "message": "Invalid preset name. Use alphanumeric characters and spaces only."}), 400
 
-    presets_dir_abs = os.path.abspath(PRESETS_DIR)
-    preset_path = os.path.abspath(os.path.join(presets_dir_abs, name))
-    if not _is_path_within(preset_path, presets_dir_abs):
-        logging.warning(f"Security Alert: Blocked path containment escape in save preset '{name}' from IP {request.remote_addr}")
+    # Sanitize via Werkzeug secure_filename and enforce inline normalized prefix containment
+    safe_name = secure_filename(raw_name)
+    if not safe_name:
+        return jsonify({"success": False, "message": "Invalid preset name."}), 400
+
+    presets_base = os.path.normpath(os.path.realpath(PRESETS_DIR))
+    preset_path = os.path.normpath(os.path.join(presets_base, safe_name))
+    if not preset_path.startswith(presets_base + os.sep):
+        logging.warning(f"Security Alert: Blocked path containment escape in save preset from IP {request.remote_addr}")
         return jsonify({"success": False, "message": "Invalid preset name path configuration."}), 400
 
     try:
@@ -1774,11 +1778,15 @@ def save_preset():
             "MINER": rig_conf.get("MINER", "none")
         })
 
-        logging.info(f"Preset '{name}' (include_oc={include_oc}) saved successfully by IP: {request.remote_addr}")
+        logging.info(f"Preset '{safe_name}' (include_oc={include_oc}) saved successfully by IP: {request.remote_addr}")
         suffix = " (including GPU overclocks)" if include_oc else ""
-        return jsonify({"success": True, "message": f"Preset '{name}' successfully saved{suffix}!"})
+        return jsonify({
+            "success": True,
+            "preset_name": safe_name,
+            "message": f"Preset '{safe_name}' successfully saved{suffix}!"
+        })
     except Exception as e:
-        logging.error(f"Failed to save preset '{name}': {e}")
+        logging.error(f"Failed to save preset '{safe_name}': {e}")
         return jsonify({"success": False, "message": "Failed to save preset files."}), 500
 
 
@@ -1788,18 +1796,30 @@ def apply_preset():
     if not data or 'name' not in data:
         return jsonify({"success": False, "message": "Missing preset name"}), 400
 
-    name = str(data['name']).strip()
-    if not re.match(r'^[A-Za-z0-9_\-\s]+$', name):
+    raw_name = str(data['name']).strip()
+    if not re.match(r'^[A-Za-z0-9_\-\s]+$', raw_name):
         return jsonify({"success": False, "message": "Invalid preset name."}), 400
 
-    presets_dir_abs = os.path.abspath(PRESETS_DIR)
-    preset_path = os.path.abspath(os.path.join(presets_dir_abs, name))
-    if not _is_path_within(preset_path, presets_dir_abs):
-        logging.warning(f"Security Alert: Blocked path containment escape in apply preset '{name}' from IP {request.remote_addr}")
-        return jsonify({"success": False, "message": "Invalid preset name path configuration."}), 400
+    # Resolve strictly against existing directory entries enumerated from PRESETS_DIR
+    presets_base = os.path.normpath(os.path.realpath(PRESETS_DIR))
+    if not os.path.isdir(presets_base):
+        return jsonify({"success": False, "message": "Preset does not exist."}), 404
 
-    if not os.path.exists(preset_path):
-        return jsonify({"success": False, "message": f"Preset '{name}' does not exist."}), 404
+    safe_candidate = secure_filename(raw_name)
+    matched_entry = None
+    for entry in os.listdir(presets_base):
+        if entry == raw_name or (safe_candidate and entry == safe_candidate):
+            candidate_dir = os.path.normpath(os.path.join(presets_base, entry))
+            if candidate_dir.startswith(presets_base + os.sep) and os.path.isdir(candidate_dir):
+                matched_entry = entry
+                break
+
+    if matched_entry is None:
+        return jsonify({"success": False, "message": "Preset does not exist."}), 404
+
+    preset_path = os.path.normpath(os.path.join(presets_base, matched_entry))
+    if not preset_path.startswith(presets_base + os.sep):
+        return jsonify({"success": False, "message": "Invalid preset name path configuration."}), 400
 
     try:
         backup_configs()
@@ -1847,13 +1867,13 @@ def apply_preset():
         if restored_amd_oc:
             run_cmd(["sudo", "/hive/sbin/amd-oc"], timeout=20)
 
-        logging.info(f"Preset '{name}' applied successfully by IP: {request.remote_addr}. Restarting miner...")
+        logging.info(f"Preset '{matched_entry}' applied successfully by IP: {request.remote_addr}. Restarting miner...")
         run_cmd(["sudo", "/hive/bin/miner", "stop"], timeout=20)
         run_cmd(["sudo", "/hive/bin/miner", "start"], timeout=20)
         oc_note = " & GPU overclocks" if (restored_local_oc or restored_nv_oc or restored_amd_oc) else ""
-        return jsonify({"success": True, "message": f"Preset '{name}'{oc_note} applied successfully! Miner restarting..."})
+        return jsonify({"success": True, "message": f"Preset '{matched_entry}'{oc_note} applied successfully! Miner restarting..."})
     except Exception as e:
-        logging.error(f"Failed to apply preset '{name}': {e}")
+        logging.error(f"Failed to apply preset '{matched_entry}': {e}")
         return jsonify({"success": False, "message": "Failed to restore preset configuration files."}), 500
 
 
@@ -1863,27 +1883,39 @@ def delete_preset():
     if not data or 'name' not in data:
         return jsonify({"success": False, "message": "Missing preset name"}), 400
 
-    name = str(data['name']).strip()
-    if not re.match(r'^[A-Za-z0-9_\-\s]+$', name):
+    raw_name = str(data['name']).strip()
+    if not re.match(r'^[A-Za-z0-9_\-\s]+$', raw_name):
         return jsonify({"success": False, "message": "Invalid preset name."}), 400
 
-    presets_dir_abs = os.path.abspath(PRESETS_DIR)
-    preset_path = os.path.abspath(os.path.join(presets_dir_abs, name))
-    if not _is_path_within(preset_path, presets_dir_abs):
-        logging.warning(f"Security Alert: Blocked path containment escape in delete preset '{name}' from IP {request.remote_addr}")
-        return jsonify({"success": False, "message": "Invalid preset name path configuration."}), 400
-
-    if not os.path.exists(preset_path):
+    # Resolve strictly against existing directory entries enumerated from PRESETS_DIR
+    presets_base = os.path.normpath(os.path.realpath(PRESETS_DIR))
+    if not os.path.isdir(presets_base):
         return jsonify({"success": False, "message": "Preset not found."}), 404
+
+    safe_candidate = secure_filename(raw_name)
+    matched_entry = None
+    for entry in os.listdir(presets_base):
+        if entry == raw_name or (safe_candidate and entry == safe_candidate):
+            candidate_dir = os.path.normpath(os.path.join(presets_base, entry))
+            if candidate_dir.startswith(presets_base + os.sep) and os.path.isdir(candidate_dir):
+                matched_entry = entry
+                break
+
+    if matched_entry is None:
+        return jsonify({"success": False, "message": "Preset not found."}), 404
+
+    preset_path = os.path.normpath(os.path.join(presets_base, matched_entry))
+    if not preset_path.startswith(presets_base + os.sep):
+        return jsonify({"success": False, "message": "Invalid preset name path configuration."}), 400
 
     try:
         with config_lock:
             shutil.rmtree(preset_path)
 
-        logging.info(f"Preset '{name}' deleted successfully by IP: {request.remote_addr}")
-        return jsonify({"success": True, "message": f"Preset '{name}' successfully deleted."})
+        logging.info(f"Preset '{matched_entry}' deleted successfully by IP: {request.remote_addr}")
+        return jsonify({"success": True, "message": f"Preset '{matched_entry}' successfully deleted."})
     except Exception as e:
-        logging.error(f"Failed to delete preset '{name}': {e}")
+        logging.error(f"Failed to delete preset '{matched_entry}': {e}")
         return jsonify({"success": False, "message": "Failed to remove preset files."}), 500
 
 
