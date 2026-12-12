@@ -49,7 +49,7 @@ sudo ./install.sh --upgrade
 sudo ./install.sh --uninstall
 ```
 
-During installation, the script will read dependencies from [requirements.txt](file:///g:/LocalHiveOS/requirements.txt) to check and install the Flask and Waitress packages, register a systemd daemon (`hiveos-local.service`), and start the server on port `1337`.
+During installation, the script will read dependencies from [requirements.txt](./requirements.txt) to check and install the Flask and Waitress packages, register a systemd daemon (`hiveos-local.service`), and start the server on port `1337`.
 
 If you prefer to install packages manually or verify dependencies outside of the shell script, you can run:
 ```bash
@@ -93,18 +93,24 @@ Overclocking optimizes the graphics card's hashrate (speed) and reduces power dr
 4. **MVDD / VDDCI**:
    - Advanced memory bus voltages. If you are unsure, set them to `0` to keep the card's factory default values.
 
+### Intel Arc GPU Telemetry & Power Cap
+1. **Automatic DRM Detection**:
+   - Scans `/sys/class/drm` for PCI Vendor ID `0x8086` to report live temperatures, fan speeds, and power draw.
+2. **Power Cap Tuning (`power1_cap`)**:
+   - When exposed by the Linux kernel driver (`i915` / `xe`), allows setting a hardware Watt cap directly via `sysfs` `power1_cap` (clamped safely to the card's `power1_cap_min`–`power1_cap_max` range).
+
 ---
 
 ## File System Integration
 
-HiveOS-Local interfaces directly with the native HiveOS configurations stored inside the `/hive-config/` directory:
+HiveOS-Local interfaces directly with the native HiveOS configurations stored inside the `/hive-config/` directory using **non-destructive in-place key updates** (preserving comments and unrelated HiveOS keys):
 
-- **/hive-config/rig.conf**: Parsed to display the rig's local designation (Rig ID, Active Miner, and HiveOS version).
-- **/hive-config/wallet.conf**: Parsed to extract the active mined coin/cryptocurrency symbol.
+- **/hive-config/rig.conf**: Parsed to display the rig's local designation (Rig ID, Active Miner, and HiveOS version) and updated in-place for Watchdog or Emergency Flight Sheet changes.
+- **/hive-config/wallet.conf**: Parsed to extract the active mined coin symbol and updated in-place for Emergency Flight Sheets (supports `stratum+tcp://`, `stratum+ssl://`, `kaspa:`/`nexa:` addresses, and `%WAL%.%WORKER_NAME%` templates).
 - **/hive-config/nvidia-oc.conf**: Read and written using native HiveOS keys (`CLOCK`, `MEM`, `PLIMIT`, `FAN`, with automatic migration from legacy keys).
 - **/hive-config/hiveos-local-oc.json**: Stores extended per-GPU profiles (`core_lock`, `core_offset`, `mem_lock`, `mem_offset`, `pl`, `fan`, Intel power caps, and the `auto_apply_on_boot` preference) with `0600` permissions. Applied directly via `nvtool` (`--setclocks` + `--setcoreoffset`, bypassing HiveOS's `+499 MHz` cap without modifying `/hive/sbin/nvidia-oc`).
 - **/hive-config/amd-oc.conf**: Read and written using native HiveOS keys (`CORE_CLOCK`, `MEM_CLOCK`, `CORE_VDDC`, `CORE_STATE`, `VDDCI`, `MVDD`, `FAN`, `PL`, `REF`). After writing, executes `sudo /hive/sbin/amd-oc`.
-- **/run/hive/last_stat.json**: Read-only telemetry source used to display live per-GPU hashrates and dynamic units (`H/s`, `KH/s`, `MH/s`, `GH/s`, `Sol/s`).
+- **/run/hive/last_stat.json**: Read-only telemetry source used to display live per-GPU hashrates and dynamic units (`H/s`, `KH/s`, `MH/s`, `GH/s`, `Sol/s`), automatically ignoring snapshots older than `120s` when miners are stopped.
 - **/hive-config/dashboard.key**: Stores the 6-digit CSPRNG PIN (`0600`) used for dashboard authorization.
 
 ---
@@ -136,17 +142,18 @@ The dashboard offers advanced local command options inside the dashboard:
 
 ## Centralized Monitoring (Fleet Manager)
 
-The codebase includes **Fleet Manager**, a centralized monitoring server designed to run inside a Docker container.
+The codebase includes **Fleet Manager**, a centralized monitoring server designed to run inside a non-root Docker container (`python:3.12-slim`).
 It allows you to:
-- Monitor multiple mining rigs from a single unified Bootstrap 5 dashboard.
-- View real-time speeds, temps, and active miner stats.
-- Proxy rig operations (like restarting miners or rebooting rigs) safely.
+- Monitor multiple mining rigs from a single unified, 100% offline-ready Bootstrap 5 dashboard with 15-second auto-refresh.
+- View real-time unit-normalized speeds, temps, power draw, and active miner stats.
+- Remotely tune GPU overclocks (including NVIDIA separate Lock + Offset undervolting), restart miners, stream logs, and reboot rigs safely.
 
 To run the Fleet Manager:
 1. Ensure Docker is installed on your local monitoring machine.
 2. Navigate to `fleet-manager/` folder.
 3. Launch the container: `docker-compose up -d --build`.
-4. Open `http://localhost:8080` to access the Fleet Manager panel.
+4. Read the generated 8-digit Fleet Access PIN: `docker logs hiveos-fleet-manager`.
+5. Open `http://localhost:8080` and log in to access the Fleet Manager panel.
 
 For more details, see the [Fleet Manager README](./fleet-manager/README.md).
 

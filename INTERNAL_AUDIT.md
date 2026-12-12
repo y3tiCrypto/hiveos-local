@@ -1,9 +1,10 @@
 # Internal Security & Architectural Audit
 
 **Product Name**: HiveOS Local GPU Manager  
-**Audit Date**: July 12, 2026  
+**Version**: v1.1.2  
+**Audit Date**: December 12, 2026  
 **Auditor**: Y3TI Coding Team  
-**Status**: **PASSED**
+**Status**: **PASSED** (`0` Open CodeQL Alerts, `0` Open Dependabot Alerts)
 
 ---
 
@@ -18,31 +19,35 @@ The codebase was audited against common vulnerability vectors including shell co
 ## 2. Core Security Controls & Audited Areas
 
 ### 2.1. Defense Against Shell Command Injection (CWE-78)
-- **Vulnerability Context**: HiveOS applies overclocks by sourcing `/hive-config/nvidia-oc.conf` and `/hive-config/amd-oc.conf` inside root-running bash scripts (`/hive/sbin/nvidia-oc` and `/hive/sbin/amd-oc`). If an attacker could inject shell command separators (e.g., `;`, `&&`, `|`, `$()`, or backticks) into these config files, they would achieve arbitrary code execution as `root` when the OC script runs.
-- **Control Implemented**: The server-side route `/api/overclock` sanitizes all parameters using the `is_safe_parameter_value()` validator. This validator employs a strict whitelist regular expression:
-  ```python
-  re.match(r'^[\-\+]?[0-9\s]+$', val_str) is not None
-  ```
-  This restricts inputs strictly to integers, spaces, and negative/positive signs (commonly used for clock offsets).
-- **Audit Result**: **SECURE**. All special characters, string metacharacters, and command delimiters are strictly rejected with a `400 Bad Request` code and logged as a security alert.
+- **Vulnerability Context**: HiveOS applies AMD overclocks via `/hive/sbin/amd-oc` (sourcing `/hive-config/amd-oc.conf`) and NVIDIA overclocks via `nvtool` / `nvidia-smi` / `nvidia-oc`. If an attacker could inject shell command separators (e.g., `;`, `&&`, `|`, `$()`, or backticks) into config files or command arguments, they would achieve arbitrary code execution as `root`.
+- **Control Implemented**:
+  - All external commands execute through `run_cmd()` using argument lists with `subprocess.run(..., shell=False)` — eliminating shell interpretation completely.
+  - The `/api/overclock` endpoint sanitizes all numeric parameters using `is_safe_parameter_value()`:
+    ```python
+    re.match(r'^[\-\+]?[0-9]+$', val_str) is not None
+    ```
+    followed by strict integer range clamping in `validate_overclock_ranges()` (supporting NVIDIA separate Core Lock `0` or `500–3600 MHz`, Core Offset `-1000..+1500 MHz`, Mem Lock `0` or `400–15000 MHz`, Mem Offset `-2000..+6000 MHz`, PL `0..1000 W`, Fan `0..100%`; AMD ranges; and Intel power caps `0..600 W`).
+  - Config file writes use `update_shell_config_keys()` for non-destructive in-place key updates, escaping quotes and preserving unrelated HiveOS configuration lines verbatim.
+- **Audit Result**: **SECURE**. All special characters, string metacharacters, and command delimiters are rejected with `400 Bad Request` and logged as security alerts.
 
-### 2.2. Thread-Safety & File Synchronization (CWE-362)
-- **Vulnerability Context**: Concurrent requests trying to write to `nvidia-oc.conf` or `amd-oc.conf` simultaneously could result in file corruption, partial writes, or race conditions.
-- **Control Implemented**: Introduced a global threading lock object in `app.py`:
+### 2.2. Thread-Safety & Synchronization (CWE-362)
+- **Vulnerability Context**: Concurrent Waitress worker threads reading/writing config files or mutating rate-limiter state simultaneously could cause file corruption or race conditions.
+- **Control Implemented**: Enforced dedicated global threading locks in `app.py` (and `data_lock` + `auth_lock` in `fleet-manager/app.py`):
   ```python
   config_lock = threading.Lock()
+  auth_lock = threading.Lock()
   ```
-  All functions that read or write files (`parse_shell_config`, `write_shell_config`, `load_or_generate_pin`, and the `/api/revert` rollback endpoint) acquire this lock before touching the disk.
-- **Audit Result**: **SECURE**. Race conditions are prevented, guaranteeing thread-safe operation under concurrent loads.
+  - `config_lock` guards all disk I/O (`parse_shell_config`, `write_shell_config`, `update_shell_config_keys`, `load_local_oc_store`, `save_local_oc_store`, `load_or_generate_pin`, `backup_configs`, presets, and `/api/revert`).
+  - `auth_lock` guards `failed_login_attempts`, ensuring thread-safe brute-force lockout tracking, automatic counter reset after the 15-minute lockout expires, and stale-entry pruning.
+- **Audit Result**: **SECURE**. Race conditions are prevented under concurrent Waitress worker loads.
 
 ### 2.3. Authentication & Access Control (CWE-306)
-- **Vulnerability Context**: Operating on port `1337` on all LAN interfaces (`0.0.0.0`) exposes the dashboard to anyone on the same subnet. Without authentication, anyone on the local network could modify GPU clocks, increase voltages, or stop mining.
-Note that Fleet Manager listens on port 8080, Any device able to reach port 8080 can make Fleet Manager use its stored PINs to reboot or shut down rigs, stop miners, alter overclocks, read logs, or delete fleet entries.
-- **Control Implemented**: 
-  - An auto-generated, randomized 6-digit access PIN is created during installation and stored in `/hive-config/dashboard.key`.
-  - Flask session cookie protection manages authentication states.
-  - A `before_request` hook intercepts unauthorized API requests, returning `401 Unauthorized` responses and forcing the frontend to show the login overlay.
-- **Audit Result**: **SECURE**. Sessions are protected by a random secret key generated on server boot.
+- **Vulnerability Context**: Operating on port `1337` (rig node) and port `8080` (Fleet Manager) on local interfaces requires strong session authentication so unauthorized LAN devices cannot alter clocks, reboot rigs, or read logs.
+- **Control Implemented**:
+  - **Main Rig Node (`app.py`)**: Cryptographically generated (`secrets.randbelow`) 6-digit PIN stored in `/hive-config/dashboard.key` (`0600`, never written to log files or printed on restart).
+  - **Fleet Manager (`fleet-manager/app.py`)**: Cryptographically generated 8-digit PIN stored in `/app/data/fleet_pin.txt` (`0600`).
+  - Both services enforce `HttpOnly` + `SameSite=Lax` Flask session cookies, constant-time `secrets.compare_digest()` verification, IP lockout after 5 failures (15 minutes), and `before_request` hooks returning `401 Unauthorized` / `403 Forbidden` (CSRF).
+- **Audit Result**: **SECURE**. Sessions are protected by 256-bit random secret keys (`secrets.token_hex(32)`) generated on startup.
 
 ### 2.4. Production WSGI Server (CWE-400)
 - **Vulnerability Context**: The default Flask server is single-threaded and susceptible to resource exhaustion, crashes, and denial of service.
@@ -50,8 +55,8 @@ Note that Fleet Manager listens on port 8080, Any device able to reach port 8080
 - **Audit Result**: **SECURE**. System resources are managed, preventing denial of service due to rapid client polling.
 
 ### 2.5. Fail-Safe Rollback Mechanics
-- **Control Implemented**: The backend automatically executes `backup_configs()` before writing any new overclocking profiles to disk, duplicating the configuration files to `nvidia-oc.conf.bak` and `amd-oc.conf.bak`.
-- **Audit Result**: **VERIFIED**. If an unstable clock offset is applied, clicking the "Revert Settings" button restores the backup configuration and applies it immediately.
+- **Control Implemented**: The backend automatically executes `backup_configs()` before writing any new overclocking profiles to disk, duplicating `nvidia-oc.conf.bak`, `amd-oc.conf.bak`, and `hiveos-local-oc.json.bak` (`0600`).
+- **Audit Result**: **VERIFIED**. If an unstable clock lock or offset is applied, clicking the "Revert Settings" button restores all backup configurations and immediately re-applies them via `nvtool` / `amd-oc`.
 
 ### 2.6. Whitelisted Privilege Command Execution (CWE-250 / Sudo Exec)
 - **Vulnerability Context**: Accessing `/api/hugepages` (for CPU mining tuning) and `/api/miner/control` (to start, stop, or restart mining operations) requires executing commands with elevated root privileges (`sudo`). Allowing arbitrary user inputs here would lead to OS command injection.
@@ -74,22 +79,23 @@ Note that Fleet Manager listens on port 8080, Any device able to reach port 8080
 
 ### 2.9. Traversal-Resistant Presets Swapping & Containment (CWE-22)
 - **Control Implemented**:
-  - The Presets API validates user-submitted profile names using strict regex `^[A-Za-z0-9_\-\s]+$`.
-  - All file operations in `parse_shell_config`, `write_shell_config`, `/api/miner/log`, and presets endpoints resolve absolute paths using `os.path.abspath`.
-  - Enforces strict directory containment checks by verifying that the resolved target path starts with the allowed parent folder prefix (`HIVE_CONFIG_DIR` or `PRESETS_DIR` or `/var/log/miner`), rendering directory traversal breakouts mathematically impossible.
-- **Audit Result**: **SECURE**.
+  - `save_preset()` validates input with `^[A-Za-z0-9_\-\s]+$`, sanitizes directory names via `werkzeug.utils.secure_filename()`, and enforces inline `os.path.normpath(os.path.realpath(...))` + `startswith(base_dir + os.sep)` containment.
+  - `apply_preset()` and `delete_preset()` resolve targets strictly by matching against existing directory names enumerated from `os.listdir(PRESETS_DIR)` — completely eliminating user-controlled path taint.
+  - All config file helpers (`parse_shell_config`, `write_shell_config`, `update_shell_config_keys`, `load_local_oc_store`, `save_local_oc_store`) and `/api/miner/log` enforce inline canonical `os.path.normpath(os.path.realpath(...))` + `startswith(base_dir + os.sep)` guards.
+- **Audit Result**: **SECURE** (verified by GitHub CodeQL with `0` open `py/path-injection` alerts).
 
 ### 2.10. Shell-Safety Range Clamping (CWE-20)
 - **Control Implemented**:
-  - Watchdog limits and autofan settings are validated for integer/numeric types and matched against hardcoded min/max thresholds.
-  - Configuration updates run under the global `config_lock` to prevent concurrent write collisions.
+  - Watchdog min hashrate enforces strict non-negative decimal format (`^\d+(?:\.\d+)?$`), and autofan settings are validated for integer types and hardcoded min/max bounds.
+  - Configuration updates run under `config_lock` via non-destructive in-place key updates.
 - **Audit Result**: **SECURE**.
 
-### 2.11. Centralized Command Proxy Sandboxing (CWE-441)
+### 2.11. Centralized Command Proxy Sandboxing & SSRF Defense (CWE-441 / CWE-918)
 - **Control Implemented**:
-  - Rig addition requests parse and validate incoming inputs (Name, IP, Port, PIN) using strict whitelists prior to executing test network connections.
-  - The API proxy route `/api/fleet/control` validates all incoming endpoint requests against a hardcoded array of whitelisted path targets: `["/api/miner/control", "/api/system/reboot", "/api/system/shutdown", "/api/overclock", "/api/revert", "/api/hugepages", "/api/autofan", "/api/watchdog"]`.
-  - Storing and modifying rigs data inside `data/rigs.json` is protected via a global thread lock `data_lock` preventing concurrent storage corruption.
+  - Rig addition requests validate Name, IP/Host, integer Port (`1–65535`), and 6-digit PIN prior to contacting target hosts.
+  - `is_allowed_rig_host()` restricts registrations to private RFC1918, loopback, and Tailscale/CGNAT (`100.64.0.0/10`) addresses by default, always blocking cloud metadata endpoints (`169.254.169.254`, `fd00:ec2::254`) unless explicitly overridden via `ALLOW_PUBLIC_RIG_IPS=1`.
+  - `/api/fleet/control` validates all proxy targets against a strict allowlist: `["/api/miner/control", "/api/system/reboot", "/api/system/shutdown", "/api/overclock", "/api/overclock/reset", "/api/overclock/settings", "/api/revert", "/api/hugepages", "/api/autofan", "/api/watchdog"]`.
+  - Storing and modifying rig credentials inside `/app/data/rigs.json` (`0600`) is protected via `data_lock`.
 - **Audit Result**: **SECURE**.
 
 ### 2.12. Safe Exception Containment in Local Diagnostics (CWE-209)
@@ -112,19 +118,20 @@ Note that Fleet Manager listens on port 8080, Any device able to reach port 8080
 - **Audit Result**: **SECURE**.
 
 ### 2.16. Container Level Privilege Isolation (CWE-250)
-- **Control Implemented**: Docker containers run as a dedicated, non-privileged user (`USER miner`, UID 10001) instead of root, and configurations are stored with owner-only access permissions (`0600` on credentials and `0700` on folders).
+- **Control Implemented**: Fleet Manager Docker containers run on `python:3.12-slim` as a dedicated, non-privileged user (`USER miner`, UID `10001`), pre-creating `/app/data` (`0700`, owned by `miner:miner`) and persisting via a named Docker volume (`fleet_data`) with `0600` owner-only permissions on `rigs.json` and `fleet_pin.txt`.
 - **Audit Result**: **SECURE**.
 
 ### 2.17. GPU index bounds validation (CWE-400 / CWE-20)
 - **Control Implemented**: Added boundary constraints (`0 <= index < 64`) to the GPU overclock endpoint to prevent attackers or malformed payloads from allocating excessively large memory arrays.
 - **Audit Result**: **SECURE**.
 
-### 2.18. Main Rig CSPRNG PIN, Zero-Shell Execution, and DOM XSS Hardening (v1.1.0)
+### 2.18. Main Rig CSPRNG PIN, Zero-Shell Execution, and DOM XSS Hardening (v1.1.0–v1.1.2)
 - **Control Implemented**:
   - Replaced `random.randint` PIN generation in `app.py` with `secrets.randbelow(10)` and removed plaintext PIN emission from `/var/log/hiveos-local.log` and startup stdout.
   - Enforced `SESSION_COOKIE_HTTPONLY = True`, `SESSION_COOKIE_SAMESITE = 'Lax'`, and constant-time `secrets.compare_digest()` checks across both the rig node and Fleet Manager.
   - Replaced `shell=True` subprocess invocations (`nvidia-smi`, `nvtool`, `ping`, `ip route`, `dmesg`, `git`, `/hive/bin/*`, `/hive/sbin/*`) with argument-array `subprocess.run(..., shell=False)` execution.
-  - Added `escapeHTML()` sanitization in main dashboard `static/js/app.js` and vendored Bootstrap 5 & Icons locally for zero external CDN supply-chain or outage exposure.
+  - Added `escapeHTML()` sanitization in main dashboard `static/js/app.js` and vendored Bootstrap 5.3.3 & Bootstrap Icons 1.11.3 locally for zero external CDN supply-chain or outage exposure.
+  - Added stale telemetry protection (`120s` max age on `/run/hive/last_stat.json`), `.gitattributes` LF enforcement, and a 17-test automated verification suite (`tests/test_hiveos_local.py`).
 - **Audit Result**: **SECURE**.
 
 ---
@@ -133,10 +140,14 @@ Note that Fleet Manager listens on port 8080, Any device able to reach port 8080
 
 | Threat Vector | Impact | Likelihood | Mitigation | Residual Risk |
 | :--- | :--- | :--- | :--- | :--- |
-| LAN-based GPU Tampering | High | Medium | 6-Digit Access PIN Authorization | Low |
-| Shell Command Injection | Critical | High | Strict Character Whitelist Validation | None |
-| Concurrent Write Corruption | Medium | Low | Concurrency `threading.Lock()` | None |
-| Web Server Denial of Service | Medium | Medium | Waitress Multithreaded WSGI Server | Low |
+| LAN-based GPU Tampering | High | Medium | CSPRNG PIN + Lockout + `HttpOnly`/CSRF | Low |
+| Shell Command Injection | Critical | High | `shell=False` Arg Arrays + Strict Regex Whitelists | None |
+| Path Traversal (CWE-22) | High | Medium | `secure_filename` + `os.listdir` Allowlist + Inline `normpath` Guards | None |
+| Stored / DOM XSS (CWE-79) | High | Medium | `escapeHTML()` Sanitization + Bundled Local Assets | None |
+| Fleet Manager SSRF (CWE-918) | High | Low | Private/LAN/VPN IP Guard + Metadata IP Blocklist | Low |
+| Brute-Force PIN Guessing | Medium | Medium | Thread-Safe IP Lockout (5 Attempts / 15 Min) + `compare_digest` | Low |
+| Concurrent Write Corruption | Medium | Low | `config_lock`, `data_lock`, and In-Place Key Updates | None |
+| Web Server Denial of Service | Medium | Medium | Waitress Multithreaded WSGI Server + GPU Index Bounds (`0–63`) | Low |
 
 ---
 

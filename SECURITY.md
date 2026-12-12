@@ -31,12 +31,13 @@ Please do not open public issues on GitHub for potential security bugs until the
 Please Note - your hardware is only as secure as your network and the end-user is responsible for maintaining good security practices. If your local network is compromised an actor can attempt to alter your configuration, mining settings, overclocks and more. 
 
 ### Fleet Manager Security Hardening
-- **Access Authorization**: The Fleet Manager is protected by a secure 8-character cryptographic random PIN generated on initial startup and printed to the container logs.
-- **Brute-Force Rate Limiting**: The system monitors failed auth attempts and locks out IPs for 15 minutes after 5 failed login operations.
-- **Session Hardening & CSRF Protection**: Session cookies are configured with `HttpOnly` and `SameSite=Lax` properties, and modifying endpoints require an Anti-CSRF token header (`X-CSRF-Token`) matching the active session state.
-- **Stored XSS Mitigation**: Dynamic values reported from monitored rigs are fully escaped before rendering.
-- **Privilege Separation**: The container is configured to run as a non-privileged `miner` user, and credentials stored at rest (`rigs.json` and `fleet_pin.txt`) are created with restricted `0600` owner-only permissions.
-- **Expose Limits**: It is highly recommended to run the Fleet Manager within a secured local subnet or encrypted VPN segment, rather than publishing it directly to public ingress interfaces.
+- **Access Authorization**: The Fleet Manager is protected by a cryptographically generated 8-digit PIN created on initial startup (`docker logs hiveos-fleet-manager`).
+- **Brute-Force Rate Limiting**: Thread-safe IP lockout blocks an IP for 15 minutes after 5 failed logins and cleanly resets the counter once the lockout window expires.
+- **Session Hardening & CSRF Protection**: Session cookies are configured with `HttpOnly` and `SameSite=Lax`, verified via constant-time `secrets.compare_digest()`, and modifying endpoints require a matching `X-CSRF-Token` header.
+- **SSRF Protection**: Rig registrations are restricted to private LAN (RFC1918), loopback, and Tailscale/VPN (`100.64.0.0/10`) ranges by default while permanently blocking cloud metadata endpoints (`169.254.169.254`, `fd00:ec2::254`). Set `ALLOW_PUBLIC_RIG_IPS=1` only if you intentionally monitor rigs over public IPs.
+- **Stored XSS Mitigation**: Dynamic values reported from monitored rigs are fully escaped (`escapeHTML`) before rendering, and Bootstrap assets are bundled locally with zero external CDN dependencies.
+- **Privilege Separation**: Runs on `python:3.12-slim` as a non-privileged `miner` user (UID `10001`), persisting credentials (`rigs.json` and `fleet_pin.txt`, `0600`) inside a dedicated `/app/data` volume (`0700`).
+- **Exposure Limits**: Run Fleet Manager strictly within a secured local subnet or encrypted VPN segment (or bind to `127.0.0.1:8080:8080` behind an HTTPS reverse proxy) rather than publishing it directly to the public internet.
 
 ---
 
@@ -53,7 +54,7 @@ Because this software interfaces directly with hardware clocks and runs as `root
 
 ### 3.2. Access PIN Management
 - **PIN Generation & Storage**: The 6-digit access PIN is generated using Python's cryptographically secure `secrets` module and stored inside `/hive-config/dashboard.key` (`chmod 600`). It is never written to `/var/log/hiveos-local.log` or printed to stdout on service restarts.
-- **Cookie & CSRF Hardening**: Both the main rig dashboard and Fleet Manager enforce `HttpOnly` and `SameSite=Lax` session cookies, constant-time `secrets.compare_digest()` verification, and `X-CSRF-Token` validation on state-modifying API calls.
+- **Cookie, Lockout & CSRF Hardening**: Both the main rig dashboard and Fleet Manager enforce `HttpOnly` and `SameSite=Lax` session cookies, thread-safe IP brute-force lockouts (5 attempts / 15 minutes with automatic counter reset after expiry), constant-time `secrets.compare_digest()` verification, and `X-CSRF-Token` validation on state-modifying API calls.
 - **PIN Rotation**: If your PIN is compromised or you want to rotate it, run these commands inside the host terminal:
   ```bash
   # Delete the current key file
@@ -81,9 +82,9 @@ Because this software interfaces directly with hardware clocks and runs as `root
   - `/hive-config/` configuration files (presets storage, watchdog configs, autofan configs)
 
 ### 3.4. Fleet Manager Isolation
-- **Credentials Persistence**: Stored PINs for all monitored rigs are stored in plaintext inside `data/rigs.json` in the Fleet Manager environment. This is required to proxy requests automatically without repeatedly prompting the user. Ensure the Fleet Manager host system and the mapped `./data` volume have restricted file read/write permissions (`chmod 700` or `600`).
-- **Container Security**: The Fleet Manager Docker container runs as a non-privileged user container mapping only the internal Flask web port. It does not have access to any host interfaces unless explicitly configured.
-- **Port Visibility**: Minimize exposure of rig local dashboard port `1337` and fleet manager port `8080`. Limit connections using firewall constraints (e.g. `ufw` or iptables) to allow access only from authorized monitoring stations.
+- **Credentials Persistence**: Stored PINs for monitored rigs are saved inside `/app/data/rigs.json` (`chmod 600`) so Fleet Manager can proxy requests automatically. By default, `docker-compose.yml` uses a named Docker volume (`fleet_data`) initialized with non-root `miner:miner` (UID `10001`, `chmod 700`) ownership. If you switch to a host bind mount (`./data:/app/data`), run `sudo chown -R 10001:10001 ./data && chmod 700 ./data`.
+- **Container Security**: The Fleet Manager Docker container runs on `python:3.12-slim` as non-privileged user `miner` (`UID 10001`), mapping only the internal web port (`8080`) with SSRF private-network filtering enabled by default.
+- **Port Visibility**: Minimize exposure of rig local dashboard port `1337` and Fleet Manager port `8080`. Limit connections using firewall rules (`ufw` / `iptables`) or a VPN (WireGuard / Tailscale).
 
 ---
 
