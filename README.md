@@ -146,7 +146,7 @@ The dashboard offers advanced local command options inside the dashboard:
 
 ## Centralized Monitoring (Fleet Manager)
 
-The codebase includes **Fleet Manager**, a centralized monitoring server designed to run inside a non-root Docker container (`python:3.12-slim`).
+The codebase includes **Fleet Manager**, a centralized monitoring server designed to run inside a non-root Docker container (`python:3.15-slim`).
 It allows you to:
 - Monitor multiple mining rigs from a single unified, 100% offline-ready Bootstrap 5 dashboard with 15-second auto-refresh.
 - View real-time unit-normalized speeds, temps, power draw, and active miner stats.

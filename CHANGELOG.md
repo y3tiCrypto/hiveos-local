@@ -10,6 +10,7 @@ All notable changes to **HiveOS Local GPU Manager (`hiveos-local`)** are documen
 - GitHub Community Standards documentation (`CODE_OF_CONDUCT.md`, `CONTRIBUTING.md`, `ACCESSIBILITY.md`, Issue & PR templates) and `CHANGELOG.md`.
 
 ### Changed
+- Upgraded Fleet Manager Docker base image to **`python:3.15-slim`** (verified `cp315` multi-arch `x86_64`/`arm64` wheels for all dependencies).
 - Upgraded vendored offline frontend assets to **Bootstrap `5.3.9`** and **Bootstrap Icons `1.13.2`**.
 - Raised minimum dependency floors in `fleet-manager/requirements.txt` to latest PyPI releases (`Flask 3.1.3`, `Werkzeug 3.1.9`, `waitress 3.0.2`, `requests 2.34.2`).
 - Injected dashboard version dynamically from Flask (`{{ version }}`) into `templates/index.html`.

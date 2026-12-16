@@ -118,7 +118,7 @@ The codebase was audited against common vulnerability vectors including shell co
 - **Audit Result**: **SECURE**.
 
 ### 2.16. Container Level Privilege Isolation (CWE-250)
-- **Control Implemented**: Fleet Manager Docker containers run on `python:3.12-slim` as a dedicated, non-privileged user (`USER miner`, UID `10001`), pre-creating `/app/data` (`0700`, owned by `miner:miner`) and persisting via a named Docker volume (`fleet_data`) with `0600` owner-only permissions on `rigs.json` and `fleet_pin.txt`.
+- **Control Implemented**: Fleet Manager Docker containers run on `python:3.15-slim` as a dedicated, non-privileged user (`USER miner`, UID `10001`), pre-creating `/app/data` (`0700`, owned by `miner:miner`) and persisting via a named Docker volume (`fleet_data`) with `0600` owner-only permissions on `rigs.json` and `fleet_pin.txt`.
 - **Audit Result**: **SECURE**.
 
 ### 2.17. GPU index bounds validation (CWE-400 / CWE-20)

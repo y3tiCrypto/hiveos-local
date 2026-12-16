@@ -36,7 +36,7 @@ Please Note - your hardware is only as secure as your network and the end-user i
 - **Session Hardening & CSRF Protection**: Session cookies are configured with `HttpOnly` and `SameSite=Lax`, verified via constant-time `secrets.compare_digest()`, and modifying endpoints require a matching `X-CSRF-Token` header.
 - **SSRF Protection**: Rig registrations are restricted to private LAN (RFC1918), loopback, and Tailscale/VPN (`100.64.0.0/10`) ranges by default while permanently blocking cloud metadata endpoints (`169.254.169.254`, `fd00:ec2::254`). Set `ALLOW_PUBLIC_RIG_IPS=1` only if you intentionally monitor rigs over public IPs.
 - **Stored XSS Mitigation**: Dynamic values reported from monitored rigs are fully escaped (`escapeHTML`) before rendering, and Bootstrap assets are bundled locally with zero external CDN dependencies.
-- **Privilege Separation**: Runs on `python:3.12-slim` as a non-privileged `miner` user (UID `10001`), persisting credentials (`rigs.json` and `fleet_pin.txt`, `0600`) inside a dedicated `/app/data` volume (`0700`).
+- **Privilege Separation**: Runs on `python:3.15-slim` as a non-privileged `miner` user (UID `10001`), persisting credentials (`rigs.json` and `fleet_pin.txt`, `0600`) inside a dedicated `/app/data` volume (`0700`).
 - **Exposure Limits**: Run Fleet Manager strictly within a secured local subnet or encrypted VPN segment (or bind to `127.0.0.1:8080:8080` behind an HTTPS reverse proxy) rather than publishing it directly to the public internet.
 
 ---
@@ -83,7 +83,7 @@ Because this software interfaces directly with hardware clocks and runs as `root
 
 ### 3.4. Fleet Manager Isolation
 - **Credentials Persistence**: Stored PINs for monitored rigs are saved inside `/app/data/rigs.json` (`chmod 600`) so Fleet Manager can proxy requests automatically. By default, `docker-compose.yml` uses a named Docker volume (`fleet_data`) initialized with non-root `miner:miner` (UID `10001`, `chmod 700`) ownership. If you switch to a host bind mount (`./data:/app/data`), run `sudo chown -R 10001:10001 ./data && chmod 700 ./data`.
-- **Container Security**: The Fleet Manager Docker container runs on `python:3.12-slim` as non-privileged user `miner` (`UID 10001`), mapping only the internal web port (`8080`) with SSRF private-network filtering enabled by default.
+- **Container Security**: The Fleet Manager Docker container runs on `python:3.15-slim` as non-privileged user `miner` (`UID 10001`), mapping only the internal web port (`8080`) with SSRF private-network filtering enabled by default.
 - **Port Visibility**: Minimize exposure of rig local dashboard port `1337` and Fleet Manager port `8080`. Limit connections using firewall rules (`ufw` / `iptables`) or a VPN (WireGuard / Tailscale).
 
 ---
