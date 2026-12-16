@@ -1,0 +1,10 @@
+__pycache__/
+*.py[cod]
+*$py.class
+data/
+*.log
+README.md
+docker-compose.yml
+.git/
+.DS_Store
+.env

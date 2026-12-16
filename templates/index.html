@@ -46,7 +46,7 @@
                     <i class="bi bi-laptop me-1"></i> <span id="localIpAddress">Scanning...</span>
                 </div>
                 <div class="badge bg-dark-card border border-secondary-subtle py-2 px-3 text-secondary-emphasis">
-                    <i class="bi bi-tag-fill me-1"></i> v<span id="dashboardVersion">1.1.0</span>
+                    <i class="bi bi-tag-fill me-1"></i> v<span id="dashboardVersion">{{ version }}</span>
                 </div>
             </div>
         </header>
@@ -348,7 +348,7 @@
                             <div class="d-flex justify-content-between align-items-center bg-dark-card p-3 rounded border border-secondary-subtle">
                                 <div class="d-flex align-items-center gap-2">
                                     <span class="small text-muted">Current Version:</span>
-                                    <span class="badge bg-secondary-subtle text-secondary-emphasis fw-bold font-monospace">v<span id="currentVerText">1.1.0</span></span>
+                                    <span class="badge bg-secondary-subtle text-secondary-emphasis fw-bold font-monospace">v<span id="currentVerText">{{ version }}</span></span>
                                 </div>
                                 <button id="manualCheckUpdateBtn" class="btn btn-sm btn-outline-info fw-semibold d-flex align-items-center gap-1">
                                     <i class="bi bi-arrow-repeat"></i> Check for Updates

@@ -32,7 +32,7 @@ PRESETS_DIR = os.path.join(HIVE_CONFIG_DIR, "presets")
 LAST_STAT_PATH = "/run/hive/last_stat.json"
 
 # Local Dashboard Release Version
-VERSION = "1.1.2"
+VERSION = "1.1.3"
 LAST_STAT_MAX_AGE_SEC = 120
 
 # Verify environments
@@ -1217,7 +1217,7 @@ def get_overclocks_formatted():
 # Require authentication and CSRF token validations for all endpoints
 @app.before_request
 def require_auth():
-    if request.path in ['/', '/api/login'] or request.path.startswith('/static/'):
+    if request.path in ['/', '/health', '/api/login'] or request.path.startswith('/static/'):
         return
     if not session.get('authenticated'):
         return jsonify({"success": False, "authenticated": False, "message": "Unauthorized"}), 401
@@ -2280,9 +2280,14 @@ def api_stats():
     })
 
 
+@app.route('/health', methods=['GET'])
+def health_check():
+    return jsonify({"status": "ok", "version": VERSION})
+
+
 @app.route('/')
 def dashboard():
-    return render_template('index.html')
+    return render_template('index.html', version=VERSION)
 
 
 def _boot_auto_apply_worker():

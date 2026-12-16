@@ -146,8 +146,8 @@ failed_login_attempts = {}
 
 @app.before_request
 def require_auth():
-    # Allow login page, static assets, and login endpoint without auth
-    if request.path in ['/', '/api/login'] or request.path.startswith('/static/'):
+    # Allow login page, health check, static assets, and login endpoint without auth
+    if request.path in ['/', '/health', '/api/login'] or request.path.startswith('/static/'):
         return
         
     if not session.get('authenticated'):
@@ -502,6 +502,11 @@ def proxy_log_action(rig_id):
     except Exception as e:
         logging.error(f"Log retrieval proxy request failed: {e}")
         return jsonify({"success": False, "message": "Failed to reach target rig API logs endpoint."}), 500
+
+@app.route('/health', methods=['GET'])
+def health_check():
+    return jsonify({"status": "ok"})
+
 
 @app.route('/')
 def dashboard():

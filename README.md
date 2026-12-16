@@ -1,6 +1,10 @@
 # HiveOS Local GPU Manager (HiveOS-Local)
 
 [![GitHub Stars](https://img.shields.io/github/stars/y3tiCrypto/hiveos-local?style=flat-square&logo=github&color=yellow)](https://github.com/y3tiCrypto/hiveos-local/stargazers)
+[![GitHub Release](https://img.shields.io/github/v/release/y3tiCrypto/hiveos-local?style=flat-square&color=blue)](https://github.com/y3tiCrypto/hiveos-local/releases)
+[![License: MIT](https://img.shields.io/badge/License-MIT-green.svg?style=flat-square)](./LICENSE)
+[![Python 3.8+](https://img.shields.io/badge/Python-3.8%2B-3776AB?style=flat-square&logo=python&logoColor=white)](./requirements.txt)
+[![Offline Ready](https://img.shields.io/badge/UI-100%25%20Offline--Ready-10b981?style=flat-square)](#production-grade-capabilities)
 
 A lightweight, local, browser-based emergency diagnostics and GPU overclocking manager designed to run side-by-side on rigs powered by **HiveOS** (https://hiveon.com).
 

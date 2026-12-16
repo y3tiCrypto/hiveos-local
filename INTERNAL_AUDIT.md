@@ -1,8 +1,8 @@
 # Internal Security & Architectural Audit
 
 **Product Name**: HiveOS Local GPU Manager  
-**Version**: v1.1.2  
-**Audit Date**: December 12, 2026  
+**Version**: v1.1.3  
+**Audit Date**: December 16, 2026  
 **Auditor**: Y3TI Coding Team  
 **Status**: **PASSED** (`0` Open CodeQL Alerts, `0` Open Dependabot Alerts)
 
@@ -130,8 +130,8 @@ The codebase was audited against common vulnerability vectors including shell co
   - Replaced `random.randint` PIN generation in `app.py` with `secrets.randbelow(10)` and removed plaintext PIN emission from `/var/log/hiveos-local.log` and startup stdout.
   - Enforced `SESSION_COOKIE_HTTPONLY = True`, `SESSION_COOKIE_SAMESITE = 'Lax'`, and constant-time `secrets.compare_digest()` checks across both the rig node and Fleet Manager.
   - Replaced `shell=True` subprocess invocations (`nvidia-smi`, `nvtool`, `ping`, `ip route`, `dmesg`, `git`, `/hive/bin/*`, `/hive/sbin/*`) with argument-array `subprocess.run(..., shell=False)` execution.
-  - Added `escapeHTML()` sanitization in main dashboard `static/js/app.js` and vendored Bootstrap 5.3.3 & Bootstrap Icons 1.11.3 locally for zero external CDN supply-chain or outage exposure.
-  - Added stale telemetry protection (`120s` max age on `/run/hive/last_stat.json`), `.gitattributes` LF enforcement, and a 17-test automated verification suite (`tests/test_hiveos_local.py`).
+  - Added `escapeHTML()` sanitization in main dashboard `static/js/app.js` and vendored Bootstrap 5.3.9 & Bootstrap Icons 1.13.2 locally for zero external CDN supply-chain or outage exposure.
+  - Added stale telemetry protection (`120s` max age on `/run/hive/last_stat.json`), read-only `/health` endpoints with Docker `HEALTHCHECK`, `.dockerignore` build hygiene, `.gitattributes` LF enforcement, `.github/dependabot.yml`, and an automated verification suite (`tests/test_hiveos_local.py`).
 - **Audit Result**: **SECURE**.
 
 ---

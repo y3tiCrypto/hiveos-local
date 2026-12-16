@@ -405,6 +405,15 @@ class HiveOSLocalTestCase(unittest.TestCase):
             )
         self.assertEqual(res_ok.status_code, 200)
 
+    def test_health_endpoint_and_dynamic_template_version(self):
+        res_health = self.client.get("/health")
+        self.assertEqual(res_health.status_code, 200)
+        self.assertEqual(res_health.get_json(), {"status": "ok", "version": rig_app.VERSION})
+
+        res_home = self.client.get("/")
+        self.assertEqual(res_home.status_code, 200)
+        self.assertIn(f'id="dashboardVersion">{rig_app.VERSION}</span>', res_home.get_data(as_text=True))
+
     def test_reset_revert_and_boot_settings(self):
         token = self._login()
 
@@ -563,6 +572,11 @@ class FleetManagerTestCase(unittest.TestCase):
         self.assertAlmostEqual(self.fleet_app._to_mhs(1.5, "GH/s"), 1500.0)
         self.assertAlmostEqual(self.fleet_app._to_mhs(500.0, "KH/s"), 0.5)
         self.assertAlmostEqual(self.fleet_app._to_mhs(125.0, "MH/s"), 125.0)
+
+        # Unauthenticated /health endpoint for Docker HEALTHCHECK
+        res_health = self.client.get("/health")
+        self.assertEqual(res_health.status_code, 200)
+        self.assertEqual(res_health.get_json(), {"status": "ok"})
 
 
 if __name__ == "__main__":
